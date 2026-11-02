@@ -358,47 +358,56 @@ def _postprocess_script_payload(payload):
     return payload
 
 
-# ── Hook framework rotation for maximum variety & emotional tension ──
+# ── Hook framework rotation weighted by real account performance (>10k peak views) ──
 _HOOK_FRAMEWORKS = [
-    {
-        "name": "situational_dilemma",
-        "instruction": "Open with an ultra-relatable real-life situation. Example pattern: 'Jab wo ek din 2 minute mein reply kare aur agle din 10 ghante gayab... toh iska matlab samjho.' or 'Ever noticed her mood shift the second you stop texting first?'",
-    },
-    {
-        "name": "contrarian_truth",
-        "instruction": "Shatter a common belief with psychological reality. Example pattern: 'Har ladka sochta hai ki 24 ghante available rehna care dikhata hai, lekin female psychology kehti hai ye attraction ko destroy karta hai.'",
-    },
-    {
-        "name": "micro_body_language",
-        "instruction": "Decode a subtle, subconscious physical gesture. Example pattern: 'Jab koi ladki baat karte waqt bar bar eye contact break karke subtle smile kare, uska subconscious ye bol raha hota hai.'",
-    },
     {
         "name": "the_curiosity_test",
         "instruction": "Frame an instant interactive test. Example pattern: 'Ye 5-second psychology test bata dega ki wo tumhe dost samajhti hai ya something more.' First frame must establish high stakes.",
-    },
-    {
-        "name": "kabhii_nahi",
-        "instruction": "Open with a punchy 'kabhi nahi' statement in Devanagari Hindi. Example: 'ये 3 गलतियां लड़कियां कभी उस लड़के के साथ नहीं करतीं जिसे वो पसंद करती हैं!' Full sentence on the very first frame.",
-    },
-    {
-        "name": "unspoken_female_rule",
-        "instruction": "Expose an unspoken behavioral dynamic. Example pattern: 'लड़कियों का एक unspoken rule होता है जो वो कभी मुंह से नहीं बोलेंगी, बस उनके behavior में दिखेगा...'",
+        "weight": 3.5,  # Top performing framework on this account (11k views)
     },
     {
         "name": "eye_contact_tension",
         "instruction": "Focus on gaze and tension. Example pattern: 'Jab wo kisi aur se baat karte hue bhi bar-bar tumhari taraf dekhe, toh dimaag mein kya chal raha hota hai? Decoded.'",
+        "weight": 3.5,  # Top performing framework on this account (11k views)
+    },
+    {
+        "name": "micro_body_language",
+        "instruction": "Decode a subtle, subconscious physical gesture. Example pattern: 'Jab koi ladki baat karte waqt bar bar eye contact break karke subtle smile kare, uska subconscious ye bol raha hota hai.'",
+        "weight": 2.5,  # High performer (1.1k views)
+    },
+    {
+        "name": "situational_dilemma",
+        "instruction": "Open with an ultra-relatable real-life situation. Example pattern: 'Jab wo ek din 2 minute mein reply kare aur agle din 10 ghante gayab... toh iska matlab samjho.' or 'Ever noticed her mood shift the second you stop texting first?'",
+        "weight": 2.0,
     },
     {
         "name": "withdrawal_effect",
         "instruction": "Focus on emotional boundaries and mystery. Example pattern: 'Jaise hi tum chase karna band karte ho, achanak uska interest kyu badh jata hai? Understand the psychology behind pull-back.'",
+        "weight": 2.0,
+    },
+    {
+        "name": "kabhii_nahi",
+        "instruction": "Open with a punchy 'kabhi nahi' statement in Devanagari Hindi. Example: 'ये 3 गलतियां लड़कियां कभी उस लड़के के साथ नहीं करतीं जिसे वो पसंद करती हैं!' Full sentence on the very first frame.",
+        "weight": 1.5,
+    },
+    {
+        "name": "unspoken_female_rule",
+        "instruction": "Expose an unspoken behavioral dynamic. Example pattern: 'लड़कियों का एक unspoken rule होता है जो वो कभी मुंह से नहीं बोलेंगी, बस उनके behavior में दिखेगा...'",
+        "weight": 1.5,
+    },
+    {
+        "name": "contrarian_truth",
+        "instruction": "Shatter a common belief with psychological reality. Example pattern: 'Har ladka sochta hai ki 24 ghante available rehna care dikhata hai, lekin female psychology kehti hai ye attraction ko destroy karta hai.'",
+        "weight": 1.0,
     },
 ]
 
 
 def _pick_hook_framework(analytics_data=None, feedback_summary=""):
-    """Choose a diverse hook framework to ensure constant variety and pattern interrupts."""
-    chosen = random.choice(_HOOK_FRAMEWORKS)
-    print(f"[HookEngine] Selected hook framework: '{chosen['name']}'")
+    """Choose a diverse hook framework weighted by real account performance (views + like-rate)."""
+    weights = [f.get("weight", 1.0) for f in _HOOK_FRAMEWORKS]
+    chosen = random.choices(_HOOK_FRAMEWORKS, weights=weights, k=1)[0]
+    print(f"[HookEngine] Selected weighted hook framework: '{chosen['name']}' (weight: {chosen.get('weight', 1.0)})")
     return chosen
 
 
@@ -717,7 +726,8 @@ _ALL_PILLARS = [
 
 
 def generate_topic_from_domain(domain, analytics_data=None, feedback_summary="", used_topics=None):
-    """Generate the next reel topic dynamically across 6 core psychology & attraction pillars."""
+    """Generate the next reel topic dynamically across 6 core psychology & attraction pillars,
+    weighted by real empirical account performance (>10k view winners)."""
     used_topics_set = used_topics or set()
     avoid_block = ""
     if used_topics_set:
@@ -729,10 +739,27 @@ Do NOT repeat or copy any of these recently used topics/problems:
 Your new topic MUST explore a fresh, distinctive scenario or angle that has NOT been covered recently.
 """
 
-    # Pick a random pillar and seed angle to guarantee fresh content variety
-    pillar_name, seed_pool = random.choice(_ALL_PILLARS)
+    _PILLAR_WEIGHTS = {
+        "Body Language & Micro-Signals": 4.0,     # Top winner (>11k views: Her Eyes, Eye Contact Trap)
+        "Mixed Signals & Attraction Tests": 3.5,  # #2 winner (>6.3k views: Testing or Friendzoning)
+        "Attraction Physics & Scarcity": 2.0,
+        "Texting & Digital Psychology": 2.0,
+        "Contrarian Truths & Human Nature": 1.0,
+        "Conversation & Emotional Tension": 1.0,
+    }
+    weights = [_PILLAR_WEIGHTS.get(p[0], 1.0) for p in _ALL_PILLARS]
+    pillar_name, seed_pool = random.choices(_ALL_PILLARS, weights=weights, k=1)[0]
     seed_angle = random.choice(seed_pool)
-    print(f"[TopicEngine] Active Pillar: '{pillar_name}' | Seed Angle: '{seed_angle}'")
+    print(f"[TopicEngine] Active Weighted Pillar: '{pillar_name}' | Seed Angle: '{seed_angle}'")
+
+    feedback_guidance = ""
+    if feedback_summary and feedback_summary.strip():
+        feedback_guidance = f"""
+REAL ACCOUNT WINNERS (Model your angle after these 10k+ view formulas):
+- Formula 1 (Binary High-Stakes Test): "Her Eyes: Test or True Feelings?" / "Testing or Friendzoning?"
+- Formula 2 (Unfakeable Micro-Cue): "Lies Decoded: The Hidden Cue She Can't Fake" / "Eye Contact Trap"
+- Strictly AVOID generic philosophy, generic marriage lectures, or abstract mindset speeches.
+"""
 
     prompt = f"""
 You are a viral Instagram Reels strategist who understands human psychology, attraction dynamics, and young male relationship dilemmas in India (age 18-30).
@@ -740,14 +767,16 @@ You are a viral Instagram Reels strategist who understands human psychology, att
 Domain: "{domain}"
 Current Strategic Pillar: "{pillar_name}"
 Seed Concept for inspiration: "{seed_angle}"
+{feedback_guidance}
 {avoid_block}
 
 Task:
 Formulate exactly ONE fresh, high-curiosity emotional dilemma, burning question, or psychological truth for the next Instagram Reel that:
 1. Addresses a specific, relatable real-world situation young men encounter in modern dating, texting, or social dynamics.
 2. Has immediate scroll-stopping curiosity (makes someone think: "Wait, why does this happen?").
-3. Is street-smart, psychologically grounded, and 100% Instagram-safe (no toxic manipulation or explicit content).
-4. Is DIFFERENT from the recently used topics listed above.
+3. Uses proven viral framing: either a binary curiosity dilemma ('Test or True Feelings?', 'Testing or Friendzoning?'), an unspoken micro-signal she can't fake, or an instant psychological test.
+4. Is street-smart, psychologically grounded, and 100% Instagram-safe (no toxic manipulation or explicit content).
+5. Is DIFFERENT from the recently used topics listed above.
 
 Return ONLY a single plain-text statement or question, max 14 words, no quotes, no numbering.
 """

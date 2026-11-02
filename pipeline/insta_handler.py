@@ -13,15 +13,16 @@ def _validate_session(cl):
         return False
     
     try:
-        # Try to get own user info — simple validation that doesn't hit public API
         user_id = cl.user_id
         if not user_id:
             print("[Session] Validation: user_id is None, session may be expired")
             return False
-        print("[Session] Validation: Session is active (user_id found)")
+        # Make a lightweight authenticated request to verify the session with Instagram
+        cl.account_info()
+        print("[Session] Validation: Session is active (verified with Instagram)")
         return True
     except Exception as e:
-        print(f"[Session] Validation failed: {e}")
+        print(f"[Session] Validation failed (session expired or invalid): {e}")
         return False
 
 
@@ -87,6 +88,11 @@ def get_insta_client():
                 cl.login(username, password)
                 if _validate_session(cl):
                     print("[Analytics] Password login successful (rare on GitHub Actions).")
+                    try:
+                        cl.dump_settings("insta_session.json")
+                        print("[Analytics] Saved renewed session to insta_session.json.")
+                    except Exception as dump_err:
+                        print(f"[Analytics] Could not save session file: {dump_err}")
                     return cl
             except Exception as login_err:
                 print(f"[Analytics] Password login failed: {login_err}")

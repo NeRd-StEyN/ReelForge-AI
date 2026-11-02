@@ -1,10 +1,14 @@
 import json
 import random
+import re
 from pipeline.script_gen import _llm_prompt, _strip_thinking_preamble
 
 
 def _generate_ai_caption(topic, script_data):
-    """Use LLM to generate a short, engaging, topic-specific caption with a debate-starter CTA."""
+    """Use LLM to generate a short, engaging, topic-specific caption with a debate-starter CTA.
+    
+    Uses structured JSON generation first to strictly prevent chain-of-thought or meta-instruction leaks.
+    """
     title = script_data.get("title", topic)
     hook_framework = script_data.get("hook_framework", "")
     scene_texts = " | ".join(
@@ -13,16 +17,16 @@ def _generate_ai_caption(topic, script_data):
 
     # Extra instruction for test_format framework (our highest performer)
     test_format_tip = ""
-    if hook_framework in ("test_format", "kabhii_nahi"):
+    if hook_framework in ("test_format", "kabhii_nahi", "the_curiosity_test"):
         test_format_tip = """
-SPECIAL RULE for this hook framework: The first line MUST use either:
-  (a) 'Test' framing: 'Friendzone Test: [short consequence]' style, OR
-  (b) Incomplete sentence with '...' that cuts off: 'लड़कियां कभी नहीं...'
-This is our PROVEN highest-performing opener style on this account."""
+SPECIAL RULE: The hook_line MUST use either:
+  (a) 'Test' framing: 'Friendzone Test: [short consequence]' or 'Her Eyes: Test or True Feelings?'
+  (b) An incomplete statement cutting off with '...': 'लड़कियां कभी नहीं...'
+This is our PROVEN highest-performing opener style on this account (>10k views)."""
 
-    prompt = f"""
+    json_prompt = f"""
 You are an Instagram caption specialist for viral relationship & psychology Reels.
-Write a SHORT, magnetic caption for this reel.
+Write a SHORT, magnetic, high-engagement caption for this reel.
 
 Reel title: "{title}"
 Reel topic: "{topic}"
@@ -30,36 +34,74 @@ Hook framework: "{hook_framework or 'not specified'}"
 Script preview: {scene_texts}
 {test_format_tip}
 
-Rules:
-- Line 1 (THE HOOK): Must be under 90 characters total (including emoji). Instagram cuts off before 'more'. Make it impossible not to tap 'more'.
-- Line 2 (THE CORE INSIGHT): 1-2 punchy sentences in conversational Hinglish expanding on the reel's psychological insight.
-- Line 3 (THE ENGAGEMENT TRIGGER): A sharp, low-friction poll/question ending with 👇 that makes commenting take 1 second. Example: "Aapke saath hua hai? Comment: 1 = Haan, 2 = Kabhi nahi 👇" or "Aapka kya answer hai? 1 = Haan, 2 = Nahi 👇". (Proven highest performer on this account).
-- Line 4 (VALUE/SAVE CTA): A natural reason to bookmark or share this reel (e.g., "Is insight ko save kar lo — real life mein kaam aayega 📌").
-- Line 5 (Exact handle CTA): "Follow @itsun.known6969 for daily relationship psychology secrets 🔑"
-- Style: Fluent Hinglish (mix of Hindi & English) — natural Gen-Z / millennial Indian Instagram style.
-- Make it sound like a real person sharing an eye-opening observation, NOT an automated template.
-
-Return ONLY the 5-line caption text, no quotes, no markdown fences.
+Return a STRICT JSON object with EXACTLY these 5 fields (no markdown fences, pure JSON):
+{{
+  "hook_line": "Line 1: Ultra-intriguing hook under 80 characters with emoji that stops the scroll before 'more'",
+  "core_insight": "Line 2: 1-2 punchy sentences in conversational Hinglish expanding on the psychological reality",
+  "engagement_trigger": "Line 3: Low-friction poll ending with 👇 (e.g. 'Aapka kya answer hai? 1 = Haan, 2 = Nahi 👇')",
+  "save_cta": "Line 4: Compelling natural reason to bookmark (e.g. 'Is insight ko save zaroor kar lo — real life mein kaam aayega 📌')",
+  "handle_cta": "Follow @itsun.known6969 for daily relationship psychology secrets 🔑"
+}}
 """
-    raw = _strip_thinking_preamble(_llm_prompt(prompt).strip())
-
-    # Secondary guard: if first line still looks like LLM meta-text, strip it
-    lines = raw.split("\n")
-    _META_STARTERS = (
-        "here", "let", "we need", "i need", "draft", "output",
-        "line 1", "line 2", "user safety", "note:", "rule",
+    _META_REGEX = re.compile(
+        r'^(user safety|here\'?s|we need|let\'?s|draft|output|line \d|note:|rule|\d+\.\s*\*\*|narrative tension|sample story)',
+        re.IGNORECASE
     )
-    while lines and lines[0].strip().lower().startswith(_META_STARTERS):
-        lines = lines[1:]
-    raw = "\n".join(lines).strip()
 
-    # Guard: ensure first line fits before Instagram's 'more' cutoff
-    lines = raw.split("\n")
-    if lines and len(lines[0]) > 120:
-        lines[0] = lines[0][:117] + "..."
-        raw = "\n".join(lines)
+    def _clean_field(text):
+        clean = re.sub(r'^\d+\.\s*(\*\*[^*]+\*\*:?)?\s*', '', str(text or '')).strip()
+        if _META_REGEX.search(clean):
+            return ""
+        return clean
 
-    return raw
+    # 1. Attempt JSON-structured caption generation (immune to preamble leakage)
+    try:
+        raw_json = _llm_prompt(json_prompt, json_mode=True).strip()
+        data = json.loads(raw_json)
+        hook_line = _clean_field(data.get("hook_line", ""))
+        core_insight = _clean_field(data.get("core_insight", ""))
+        engagement = _clean_field(data.get("engagement_trigger", ""))
+        save_cta = _clean_field(data.get("save_cta", ""))
+        handle_cta = _clean_field(data.get("handle_cta", "Follow @itsun.known6969 for daily relationship psychology secrets 🔑"))
+
+        if hook_line and core_insight and engagement:
+            if len(hook_line) > 90:
+                hook_line = hook_line[:87] + "..."
+            parts = [hook_line, core_insight, engagement]
+            if save_cta:
+                parts.append(save_cta)
+            if handle_cta:
+                parts.append(handle_cta)
+            return "\n\n".join(parts)
+    except Exception as exc:
+        print(f"[SEO] JSON caption generation fallback: {exc}")
+
+    # 2. Guarded plain text fallback with rigorous multi-line filtering
+    plain_prompt = f"""
+Write a 5-line viral Instagram Reel caption in fluent Hinglish for:
+Title: "{title}"
+Topic: "{topic}"
+Line 1: Hook under 80 chars
+Line 2: Psychological insight
+Line 3: Fast voting question ending with 👇 (e.g. "Aapka kya answer hai? 1 = Haan, 2 = Nahi 👇")
+Line 4: Save CTA 📌
+Line 5: Follow @itsun.known6969 for daily relationship psychology secrets 🔑
+Return ONLY the 5 lines. No headings, no numbers, no meta explanations.
+"""
+    raw = _strip_thinking_preamble(_llm_prompt(plain_prompt).strip())
+    raw_lines = [l.strip() for l in raw.splitlines() if l.strip()]
+    filtered_lines = []
+    for line in raw_lines:
+        clean = _clean_field(line)
+        if clean:
+            filtered_lines.append(clean)
+
+    if filtered_lines:
+        if len(filtered_lines[0]) > 90:
+            filtered_lines[0] = filtered_lines[0][:87] + "..."
+        return "\n\n".join(filtered_lines)
+
+    return f"🔥 {title}\n\nSach hai ya alag soch hai? Apni ray comments mein share karo 👇\nIs insight ko save zaroor kar lena 📌\nFollow @itsun.known6969 for daily relationship psychology secrets 🔑"
 
 
 def _generate_ai_hashtags(topic, script_data):
@@ -146,18 +188,19 @@ Return ONLY the comment text, nothing else.
 """
     try:
         result = _strip_thinking_preamble(_llm_prompt(prompt).strip())
-        # Secondary guard: strip lines that look like LLM meta-instructions
-        _META_STARTERS = (
-            "here", "let", "we need", "i need", "draft:", "output:",
-            "line 1", "user safety", "note:", "rule:",
+        raw_lines = [l.strip() for l in result.splitlines() if l.strip()]
+        _META_REGEX = re.compile(
+            r'^(user safety|here\'?s|we need|let\'?s|draft|output|line \d|note:|rule|\d+\.\s*\*\*|narrative tension)',
+            re.IGNORECASE
         )
-        lines = result.split("\n")
-        while lines and lines[0].strip().lower().startswith(_META_STARTERS):
-            lines = lines[1:]
-        result = "\n".join(lines).strip()
+        filtered_lines = []
+        for line in raw_lines:
+            clean = re.sub(r'^\d+\.\s*(\*\*[^*]+\*\*:?)?\s*', '', line).strip()
+            if not _META_REGEX.search(clean):
+                filtered_lines.append(clean)
+        result = " ".join(filtered_lines).strip()
         # Validate: must be non-empty and contain real words (not just emoji/punctuation)
-        import re as _re
-        real_words = _re.sub(r'[^\w\s]', '', result, flags=_re.UNICODE).strip()
+        real_words = re.sub(r'[^\w\s]', '', result, flags=re.UNICODE).strip()
         if not result or len(real_words) < 10:
             raise ValueError(f"LLM returned too-short comment: '{result}'")
         # Truncate to Instagram-safe length (hard limit ~2200 chars, keep well under)
