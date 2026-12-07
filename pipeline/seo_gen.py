@@ -4,43 +4,73 @@ import re
 from pipeline.script_gen import _llm_prompt, _strip_thinking_preamble
 
 
+_BANNED_VERBATIM_HOOKS = {
+    "her eyes: test or true feelings?",
+    "लड़कियां कभी नहीं...",
+    "friendzone test: [short consequence]",
+}
+
+
+def _is_stale_hook(hook_line, topic, title):
+    clean = re.sub(r"\s+", " ", str(hook_line or "").strip().lower())
+    if not clean or len(clean) < 10:
+        return True
+    stripped_no_emoji = re.sub(r"[^\w\s:?!.\u0900-\u097f]", "", clean).strip()
+    if stripped_no_emoji in _BANNED_VERBATIM_HOOKS:
+        return True
+    if stripped_no_emoji.startswith("लड़कियां कभी नहीं") and len(stripped_no_emoji) <= 24:
+        return True
+    if "her eyes: test or true feelings" in stripped_no_emoji and not any(
+        w in (topic + " " + title).lower() for w in ("eye", "gaze", "aankh", "nazar")
+    ):
+        return True
+    return False
+
+
 def _generate_ai_caption(topic, script_data):
-    """Use LLM to generate a short, engaging, topic-specific caption with a debate-starter CTA.
-    
-    Uses structured JSON generation first to strictly prevent chain-of-thought or meta-instruction leaks.
+    """Use LLM to generate a short, engaging, topic-specific caption with share + debate CTAs.
+
+    Uses structured JSON generation first to strictly prevent chain-of-thought or meta-instruction leaks
+    and guards against verbatim recycled openers.
     """
     title = script_data.get("title", topic)
     hook_framework = script_data.get("hook_framework", "")
+    format_type = script_data.get("format_type", "hud_decode")
     scene_texts = " | ".join(
         s.get("text", "")[:60] for s in script_data.get("scenes", [])
     )
 
-    # Extra instruction for test_format framework (our highest performer)
-    test_format_tip = ""
-    if hook_framework in ("test_format", "kabhii_nahi", "the_curiosity_test"):
-        test_format_tip = """
-SPECIAL RULE: The hook_line MUST use either:
-  (a) 'Test' framing: 'Friendzone Test: [short consequence]' or 'Her Eyes: Test or True Feelings?'
-  (b) An incomplete statement cutting off with '...': 'लड़कियां कभी नहीं...'
-This is our PROVEN highest-performing opener style on this account (>10k views)."""
+    format_guidance = {
+        "chat_simulator": "This reel shows a real WhatsApp/IG chat breakdown. Hook should mention texting/reply psychology directly tied to this topic.",
+        "countdown_quiz": "This reel is an interactive 3-second A vs B psychology test. Engagement trigger MUST challenge viewers to comment their guess (A or B)!",
+        "myth_vs_reality": "This reel contrasts what guys assume vs the brutal psychological truth. Engagement trigger MUST invite debate on which side is right.",
+        "hud_decode": "This reel decodes a subtle subconscious behavioral signal. Hook MUST state this specific signal cleanly.",
+    }.get(format_type, "")
 
     json_prompt = f"""
-You are an Instagram caption specialist for viral relationship & psychology Reels.
-Write a SHORT, magnetic, high-engagement caption for this reel.
+You are an Instagram caption specialist for viral relationship & psychology Reels in India.
+Write a SHORT, magnetic, high-share, high-comment caption SPECIFICALLY for THIS reel.
 
 Reel title: "{title}"
 Reel topic: "{topic}"
+Visual format: "{format_type}" — {format_guidance}
 Hook framework: "{hook_framework or 'not specified'}"
 Script preview: {scene_texts}
-{test_format_tip}
+
+CRITICAL RULES:
+- `hook_line` MUST be 100% original and directly about "{title}" / "{topic}". NEVER reuse generic lines like "Her Eyes: Test or True Feelings?" or "लड़कियां कभी नहीं...".
+- Never truncate mid-word with "...". Write a complete, punchy curiosity hook under 85 characters.
+- `core_insight`: 1-2 conversational Hinglish sentences expanding the psychological twist from the script.
+- `engagement_trigger`: A 1-second debate/vote trigger ending with 👇 (e.g. "Tumhara verdict kya hai: A ya B? Comment karo 👇" or "Sach ya overthinking? Apna experience batao 👇").
+- `save_cta`: A high-share/save prompt targeting DMs & bookmarks (e.g. "Us ek dost ko send karo jo abhi bhi confuse hai 📩 | Save kar lo 📌").
 
 Return a STRICT JSON object with EXACTLY these 5 fields (no markdown fences, pure JSON):
 {{
-  "hook_line": "Line 1: Ultra-intriguing hook under 80 characters with emoji that stops the scroll before 'more'",
-  "core_insight": "Line 2: 1-2 punchy sentences in conversational Hinglish expanding on the psychological reality",
-  "engagement_trigger": "Line 3: Low-friction poll ending with 👇 (e.g. 'Aapka kya answer hai? 1 = Haan, 2 = Nahi 👇')",
-  "save_cta": "Line 4: Compelling natural reason to bookmark (e.g. 'Is insight ko save zaroor kar lo — real life mein kaam aayega 📌')",
-  "handle_cta": "Follow @itsun.known6969 for daily relationship psychology secrets 🔑"
+  "hook_line": "Unique topic-specific hook under 85 chars with 1 emoji",
+  "core_insight": "1-2 punchy Hinglish sentences tied directly to this reel",
+  "engagement_trigger": "Sharp comment/debate question ending with 👇",
+  "save_cta": "Share-to-friend + save CTA ending with 📩 or 📌",
+  "handle_cta": "Follow @itsun.known6969 for daily psychology decoded 🔑"
 }}
 """
     _META_REGEX = re.compile(
@@ -62,11 +92,14 @@ Return a STRICT JSON object with EXACTLY these 5 fields (no markdown fences, pur
         core_insight = _clean_field(data.get("core_insight", ""))
         engagement = _clean_field(data.get("engagement_trigger", ""))
         save_cta = _clean_field(data.get("save_cta", ""))
-        handle_cta = _clean_field(data.get("handle_cta", "Follow @itsun.known6969 for daily relationship psychology secrets 🔑"))
+        handle_cta = _clean_field(data.get("handle_cta", "Follow @itsun.known6969 for daily psychology decoded 🔑"))
+
+        if _is_stale_hook(hook_line, topic, title):
+            hook_line = f"{title} — Sach Ya Sirf Game? 👀"
 
         if hook_line and core_insight and engagement:
             if len(hook_line) > 90:
-                hook_line = hook_line[:87] + "..."
+                hook_line = hook_line[:87].rsplit(" ", 1)[0] + "..."
             parts = [hook_line, core_insight, engagement]
             if save_cta:
                 parts.append(save_cta)
@@ -363,6 +396,7 @@ def generate_seo_metadata(topic, script_data):
     
     return {
         "title": title,
+        "format_type": script_data.get("format_type", "hud_decode"),
         "description": description,
         "tags": tags,
         "hashtags": hashtags,

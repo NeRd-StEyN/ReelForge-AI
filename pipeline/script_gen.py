@@ -411,14 +411,45 @@ def _pick_hook_framework(analytics_data=None, feedback_summary=""):
     return chosen
 
 
-def generate_script(topic, analytics_data=None, feedback_summary=""):
-    """Generates a highly viral, punchy video script optimized for completion rate and natural conversational flow."""
+def _pick_format_type(topic):
+    """Select one of the 4 rotating viral visual formats while preventing consecutive repeats."""
+    try:
+        from pipeline.feedback_loop import load_recent_formats
+        recent = load_recent_formats(limit=3)
+    except Exception:
+        recent = []
+
+    last_fmt = recent[-1] if recent else ""
+    t_lower = str(topic or "").lower()
+    digital_signals = (
+        "text", "reply", "seen", "unread", "message", "dm", "'k'", "story",
+        "online", "chat", "typing", "voice note", "unsend", "meme", "block",
+    )
+    quiz_signals = ("test", "quiz", "or ", "vs ", "trap", "friendzone")
+
+    if any(k in t_lower for k in digital_signals) and last_fmt != "chat_simulator":
+        chosen = "chat_simulator"
+    else:
+        pool = ["chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode"]
+        candidates = [f for f in pool if f != last_fmt] or pool
+        if any(k in t_lower for k in quiz_signals) and "countdown_quiz" in candidates:
+            weights = [1.5 if f == "countdown_quiz" else 1.0 for f in candidates]
+            chosen = random.choices(candidates, weights=weights, k=1)[0]
+        else:
+            chosen = random.choice(candidates)
+
+    print(f"[FormatEngine] Selected reel format: '{chosen}' (last: '{last_fmt or 'none'}')")
+    return chosen
+
+
+def generate_script(topic, analytics_data=None, feedback_summary="", format_type=None):
+    """Generates a highly viral, punchy video script tailored to the chosen visual format."""
     language = _get_content_language()
     language_rules = """
     Language rules:
     - Narration text MUST be in natural, conversational Hindi using STRICTLY Devanagari script (e.g. "लड़कियां" NOT "ladkiyan").
     - Keep pronunciation natural for Hindi TTS. Use conversational phrasing that flows smoothly when spoken.
-    - CRITICAL: The `title` and `on_screen_text` MUST be in English or Roman Hinglish. NEVER use Devanagari script for titles or on-screen banners.
+    - CRITICAL: The `title`, `on_screen_text`, and visual card fields (`chat_messages`, `quiz_options`, `split_compare`, `hud_badge`, `verdict_badge`) MUST be in crisp English or Roman Hinglish (no emojis/Devanagari inside overlay card fields so typography renders cleanly).
     """ if language in {"hindi", "hi", "hi-in"} else ""
 
     # Check if this is a continuation part and retrieve the previous script to ensure continuity
@@ -457,6 +488,52 @@ def generate_script(topic, analytics_data=None, feedback_summary=""):
     """
 
     hook_framework = _pick_hook_framework(analytics_data=analytics_data, feedback_summary=feedback_summary)
+    chosen_format = format_type or _pick_format_type(topic)
+
+    format_instructions_map = {
+        "chat_simulator": """
+    ── SELECTED VISUAL FORMAT: chat_simulator (WhatsApp / IG DM Screen Overlay) ──
+    The upper video shows a dark-mode chat window animating 3 bubbles across Scenes 1-3:
+    1. `chat_messages`: EXACTLY 3 objects:
+       - {"sender": "her", "label": "HER TEXT", "text": "<short realistic Hinglish/English text she sent, max 10 words>"}
+       - {"sender": "bad_you", "label": "NEEDY REPLY (AVOID)", "text": "<short weak/needy reply guys make, max 10 words>"}
+       - {"sender": "good_you", "label": "HIGH VALUE MOVE", "text": "<short confident high-value reply, max 10 words>"}
+    2. `verdict_badge`: Short 4-6 word comment challenge shown on card footer (e.g. "Comment: Old You or New You?").
+    Narration MUST naturally reference the texting scenario and compare the weak reply vs high-value move.
+    """,
+        "countdown_quiz": """
+    ── SELECTED VISUAL FORMAT: countdown_quiz (3-Second Interactive A vs B Test) ──
+    Scene 1 sets up the dilemma; Scene 2 runs a 3-2-1 visual timer between Option A and Option B; Scene 3 reveals the answer.
+    Include `quiz_options`:
+      - "a": "<short Option A interpretation, max 6 words>"
+      - "b": "<short Option B interpretation, max 6 words>"
+      - "answer": "A" or "B" (whichever matches Scene 3's reveal!)
+    Narration in Scene 1/2 MUST invite the viewer to pick A or B before the reveal in Scene 3!
+    """,
+        "myth_vs_reality": """
+    ── SELECTED VISUAL FORMAT: myth_vs_reality (What Guys Think vs Reality Split) ──
+    Top red card shows the naive assumption; bottom cyan card unlocks in Scene 2 with the real psychological truth.
+    Include `split_compare`:
+      - "myth": "<what most guys wrongly assume, max 9 words>"
+      - "reality": "<the sharp psychological reality, max 9 words>"
+    Narration in Scene 1 sets up the common myth; Scene 2/3 flips it dramatically!
+    """,
+        "hud_decode": """
+    ── SELECTED VISUAL FORMAT: hud_decode (Body-Language & Micro-Signal Scanner) ──
+    Top scanner pill + focal reticle + Scene 3 verdict pill.
+    Include:
+      - `hud_badge`: "<3-4 word tag e.g. SIGNAL // EYE CONTACT>"
+      - `verdict_badge`: "<4-7 word share/debate trigger e.g. Send to a bro who misses this!>"
+    """,
+    }
+    format_block = format_instructions_map.get(chosen_format, format_instructions_map["hud_decode"])
+
+    format_schema_extra = {
+        "chat_simulator": '"chat_messages": [{"sender": "her", "label": "HER TEXT", "text": "..."}, {"sender": "bad_you", "label": "NEEDY REPLY (AVOID)", "text": "..."}, {"sender": "good_you", "label": "HIGH VALUE MOVE", "text": "..."}],\n        "verdict_badge": "Comment: Old You or New You?",',
+        "countdown_quiz": '"quiz_options": {"a": "Option A short text", "b": "Option B short text", "answer": "A"},',
+        "myth_vs_reality": '"split_compare": {"myth": "What guys usually assume", "reality": "The real psychological truth"},',
+        "hud_decode": '"hud_badge": "SIGNAL // MICRO CUE",\n        "verdict_badge": "Send to a bro who needs this!",',
+    }.get(chosen_format, "")
 
     prompt = f"""
     You are an expert viral content creator specializing in human behavior, relationship dynamics, and attraction psychology for Instagram Reels.
@@ -465,42 +542,42 @@ def generate_script(topic, analytics_data=None, feedback_summary=""):
 
     Topic: "{topic}"
     Hook Framework: {hook_framework['name']} - {hook_framework['instruction']}
+    {format_block}
     {instructions}
     {language_rules}
     {previous_script_context}
 
     ── RETENTION & ENGAGEMENT BLUEPRINT (20–25 SECONDS TOTAL) ──
-    Total Script Length: 55 to 75 spoken Hindi words across EXACTLY 3 or 4 scenes.
-    
+    Total Script Length: 55 to 75 spoken Hindi words across EXACTLY 4 scenes.
+
     Scene Breakdown:
-    - Scene 1 (THE HOOK — 4-6s, 12-16 words):
-      Voiceover MUST start INSTANTLY with an impossible-to-skip curiosity gap or relatable scenario.
-      No intro, no fluff, no "Namaste". Launch right into the revelation or dilemma.
-      Provide a punchy 3-5 word English/Hinglish `on_screen_text` hook that stops the thumb scroll.
-    
-    - Scene 2 (THE CORE PSYCHOLOGICAL TRUTH — 6-8s, 16-22 words):
-      Explain the real subconscious mechanism or reason behind this behavior.
-      Keep it grounded in human nature (e.g. how perception of value, comfort, or mystery actually works).
-    
-    - Scene 3 (THE TACTICAL SHIFT — 6-8s, 16-22 words):
-      Deliver a clear, actionable mindset shift or practical response. What should the viewer actually do or understand?
-    
-    - Scene 4 (ENGAGEMENT, SHARE & INFINITE WATCH-LOOP — 4-5s, 10-14 words):
-      End with a conversational question that naturally makes viewers want to share their opinion in comments.
-      Include a natural share trigger (e.g., "Send this to a friend who needs this reminder").
-      MANDATORY INFINITE WATCH-LOOP: The final 2-4 words of Scene 4 MUST be written so they seamlessly connect back into the beginning of Scene 1 when the video loops automatically (e.g. ending with "...और यही वजह है कि" or "...पर क्या तुम जानते हो कि", looping right into Scene 1). This tricks viewers into rewatching the hook and drives average watch time over 100%.
+    - Scene 1 (THE HOOK — 4-5s, 12-15 words):
+      Voiceover MUST start INSTANTLY with a thumb-stopping curiosity gap or real dilemma.
+      No intro, no fluff, no "Namaste".
+      Provide a punchy 3-5 word English/Hinglish `on_screen_text` hook.
+
+    - Scene 2 (TENSION / TEST SETUP — 5-7s, 14-18 words):
+      Deepen the psychological tension or ask the viewer to spot/guess what's really going on.
+
+    - Scene 3 (THE BRUTAL REVEAL & HIGH-VALUE MOVE — 6-8s, 16-20 words):
+      Deliver the unexpected subconscious truth AND the exact confident shift/response.
+
+    - Scene 4 (DEBATE COMMENT TRIGGER + SHARE + LOOP — 4-5s, 10-14 words):
+      End with a sharp 50/50 comment question or "Send this to that one friend" trigger AND finish with 2-4 loop words connecting back to Scene 1 (e.g., "...और यही वजह है कि").
 
     RULES:
     1. Narration text (`text`) MUST be in fluent, natural Devanagari Hindi. Use conversational, punchy sentence rhythm.
     2. NEVER use generic AI cliches ("dekho dosto", "aaj hum baat karenge", "psychology kehti hai").
-    3. `title`: Catchy English hook title (3-6 words, e.g. "The Silent Withdrawal Effect", "Testing or Disinterested?").
-    4. `visual_keyword`: Provide cinematic, SITUATIONAL B-roll search terms (e.g. "man checking phone in dark room", "couple awkward silence cafe", "woman looking away contemplative street", "friends talking city night"). Avoid generic abstract words like 'psychology' or 'brain'.
+    3. `title`: Catchy English hook title (3-6 words). Vary structure — do NOT just copy "Her X: Test or Y?" every time.
+    4. `visual_keyword`: Provide cinematic, SITUATIONAL B-roll search terms (e.g. "man checking phone in dark room", "couple awkward silence cafe", "woman looking away contemplative street"). Avoid abstract words like 'psychology' or 'brain'.
     5. Output STRICT JSON ONLY. Do NOT include markdown code fences or conversational text.
 
     JSON SCHEMA:
     {{
         "title": "Catchy Viral Title",
         "hook_framework": "{hook_framework['name']}",
+        "format_type": "{chosen_format}",
+        {format_schema_extra}
         "scenes": [
             {{
                 "id": 1,
@@ -543,10 +620,16 @@ def generate_script_payload(topic, analytics_data=None, feedback_summary="", max
     if feedback_summary:
         print("[Feedback] Injecting performance history into script prompt.")
 
+    chosen_format = _pick_format_type(topic)
     last_error = None
     for gen_attempt in range(2):
         try:
-            raw = generate_script(topic, analytics_data=analytics_data, feedback_summary=feedback_summary)
+            raw = generate_script(
+                topic,
+                analytics_data=analytics_data,
+                feedback_summary=feedback_summary,
+                format_type=chosen_format,
+            )
         except Exception as gen_err:
             print(f"[Script] Generation attempt {gen_attempt + 1} failed: {gen_err}")
             last_error = gen_err
@@ -561,7 +644,11 @@ def generate_script_payload(topic, analytics_data=None, feedback_summary="", max
                         analytics_data=analytics_data,
                         feedback_summary=feedback_summary,
                     )["name"]
-                
+                if "format_type" not in payload or payload.get("format_type") not in {
+                    "chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode"
+                }:
+                    payload["format_type"] = chosen_format
+
                 return payload
             except Exception as exc:
                 last_error = exc
@@ -726,42 +813,50 @@ _ALL_PILLARS = [
 
 
 def generate_topic_from_domain(domain, analytics_data=None, feedback_summary="", used_topics=None):
-    """Generate the next reel topic dynamically across 6 core psychology & attraction pillars,
-    weighted by real empirical account performance (>10k view winners)."""
-    used_topics_set = used_topics or set()
+    """Generate the next reel topic dynamically across 6 pillars with semantic dedup
+    against both used_topics and live recent Instagram titles."""
+    from pipeline.feedback_loop import load_recent_titles, is_topic_or_title_similar
+
+    used_topics_set = set(used_topics or set())
+    recent_titles = load_recent_titles(limit=35)
+    combined_avoid = list(dict.fromkeys(list(used_topics_set)[-35:] + recent_titles))
+
     avoid_block = ""
-    if used_topics_set:
-        recent_list = ", ".join(f'"{t}"' for t in list(used_topics_set)[-40:])
+    if combined_avoid:
+        recent_list = ", ".join(f'"{t}"' for t in combined_avoid[:45])
         avoid_block = f"""
 CRITICAL DEDUPLICATION RULE:
-Do NOT repeat or copy any of these recently used topics/problems:
+Do NOT repeat, rephrase, or produce anything similar to these recently posted topics/titles:
 {recent_list}
-Your new topic MUST explore a fresh, distinctive scenario or angle that has NOT been covered recently.
+Specifically avoid overused repeats like "ex story", "eye gaze", or identical "Test or X?" clones from the list above.
 """
 
     _PILLAR_WEIGHTS = {
-        "Body Language & Micro-Signals": 4.0,     # Top winner (>11k views: Her Eyes, Eye Contact Trap)
-        "Mixed Signals & Attraction Tests": 3.5,  # #2 winner (>6.3k views: Testing or Friendzoning)
-        "Attraction Physics & Scarcity": 2.0,
-        "Texting & Digital Psychology": 2.0,
-        "Contrarian Truths & Human Nature": 1.0,
-        "Conversation & Emotional Tension": 1.0,
+        "Texting & Digital Psychology": 3.5,     # Drives WhatsApp/DM simulator shares & saves
+        "Mixed Signals & Attraction Tests": 3.0,  # Drives 3-sec quiz comments & high retention
+        "Body Language & Micro-Signals": 3.0,     # Proven niche anchor (1.6k-11k)
+        "Attraction Physics & Scarcity": 2.5,     # High-value behavioral shifts (4.2k winner)
+        "Contrarian Truths & Human Nature": 2.0,  # Drives Myth vs Reality 50/50 comment debates
+        "Conversation & Emotional Tension": 1.5,  # Keeps content fresh for returning viewers
     }
     weights = [_PILLAR_WEIGHTS.get(p[0], 1.0) for p in _ALL_PILLARS]
-    pillar_name, seed_pool = random.choices(_ALL_PILLARS, weights=weights, k=1)[0]
-    seed_angle = random.choice(seed_pool)
-    print(f"[TopicEngine] Active Weighted Pillar: '{pillar_name}' | Seed Angle: '{seed_angle}'")
 
     feedback_guidance = ""
     if feedback_summary and feedback_summary.strip():
-        feedback_guidance = f"""
-REAL ACCOUNT WINNERS (Model your angle after these 10k+ view formulas):
-- Formula 1 (Binary High-Stakes Test): "Her Eyes: Test or True Feelings?" / "Testing or Friendzoning?"
-- Formula 2 (Unfakeable Micro-Cue): "Lies Decoded: The Hidden Cue She Can't Fake" / "Eye Contact Trap"
-- Strictly AVOID generic philosophy, generic marriage lectures, or abstract mindset speeches.
+        feedback_guidance = """
+PROVEN ENGAGEMENT ANGLES TO EMULATE (with fresh scenarios):
+- Digital/Texting Game (e.g. close friends story trap, late-night vs daytime replies, double-text recovery)
+- Behavioral Reversal (e.g. pulling back when over-investing, calm silence under pressure)
+- High-Stakes Binary Dilemma ("Genuine Interest vs Attention Backup", "Respect vs Friendzone")
+- Strictly AVOID generic motivational speeches or abstract marriage lectures.
 """
 
-    prompt = f"""
+    for attempt in range(4):
+        pillar_name, seed_pool = random.choices(_ALL_PILLARS, weights=weights, k=1)[0]
+        seed_angle = random.choice(seed_pool)
+        print(f"[TopicEngine] Active Pillar: '{pillar_name}' | Seed: '{seed_angle}' (attempt {attempt + 1})")
+
+        prompt = f"""
 You are a viral Instagram Reels strategist who understands human psychology, attraction dynamics, and young male relationship dilemmas in India (age 18-30).
 
 Domain: "{domain}"
@@ -771,21 +866,24 @@ Seed Concept for inspiration: "{seed_angle}"
 {avoid_block}
 
 Task:
-Formulate exactly ONE fresh, high-curiosity emotional dilemma, burning question, or psychological truth for the next Instagram Reel that:
-1. Addresses a specific, relatable real-world situation young men encounter in modern dating, texting, or social dynamics.
-2. Has immediate scroll-stopping curiosity (makes someone think: "Wait, why does this happen?").
-3. Uses proven viral framing: either a binary curiosity dilemma ('Test or True Feelings?', 'Testing or Friendzoning?'), an unspoken micro-signal she can't fake, or an instant psychological test.
-4. Is street-smart, psychologically grounded, and 100% Instagram-safe (no toxic manipulation or explicit content).
-5. Is DIFFERENT from the recently used topics listed above.
+Formulate exactly ONE fresh, high-curiosity emotional dilemma, texting scenario, or behavioral reality for the next Instagram Reel that:
+1. Addresses a specific, relatable real-world situation young Indian men face in dating, Instagram DMs/stories, college, or social circles.
+2. Creates immediate scroll-stopping curiosity ("Wait, why does that actually happen?").
+3. Is street-smart, psychologically grounded, and 100% Instagram-safe.
+4. Is genuinely DIFFERENT from every recent topic/title listed above.
 
 Return ONLY a single plain-text statement or question, max 14 words, no quotes, no numbering.
 """
+        content = _llm_prompt(prompt)
+        lines = [l.strip() for l in content.splitlines() if l.strip()]
+        if not lines:
+            continue
+        candidate = lines[0].strip(' "\'')
+        if not is_topic_or_title_similar(candidate, combined_avoid):
+            return candidate
+        print(f"[TopicEngine] Topic '{candidate}' too similar to recent history — regenerating...")
 
-    content = _llm_prompt(prompt)
-    lines = [l.strip() for l in content.splitlines() if l.strip()]
-    if not lines:
-        raise ValueError("LLM returned empty topic")
-    topic = lines[0].strip(' "\'')
-    return topic
+    # Fresh fallback if LLM repeated itself
+    return seed_angle
 
 

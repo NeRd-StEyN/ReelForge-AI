@@ -179,7 +179,7 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
 
     print("Assembling final video...")
     output_file = "output_video.mp4"
-    # Pass content theme for theme-aware background music selection
+    # Pass content theme and full script_data for multi-format visual overlays + SFX
     create_video(
         scenes,
         voice_input,
@@ -188,6 +188,7 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
         word_timeline=word_timeline,
         content_theme="default",  # Auto-detected from scenes + domain inside create_video
         title=metadata.get('title', ''),  # Pass title to allow dynamic header banners for series
+        script_data=script_json,
     )
     
     # 6. Auto Send to Make.com

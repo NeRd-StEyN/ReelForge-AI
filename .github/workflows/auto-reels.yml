@@ -69,12 +69,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg & Text Shaping Libraries
         run: |
           sudo rm -f /etc/apt/sources.list.d/azure-cli.list
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg libraqm0 libharfbuzz0b libfribidi0 fonts-noto-core
 
       - name: Install dependencies
         run: |

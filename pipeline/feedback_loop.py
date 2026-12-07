@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime
 import time
 
@@ -85,38 +86,32 @@ def summarize_feedback(limit=30):
     if not rows:
         rows = []
 
-    posts = []
+    # Deduplicate reels across historical snapshots — keep the latest metrics per post.
+    deduped_posts = {}
     for row in rows:
         analytics = row.get("analytics")
         if isinstance(analytics, list):
             for item in analytics:
                 try:
-                    # Validate and convert data types
                     views = int(item.get("views") or 0)
                     likes = int(item.get("likes") or 0)
                     comments = int(item.get("comments") or 0)
                     shares = int(item.get("shares") or 0)
                     saves = int(item.get("saves") or 0)
                     caption = str(item.get("topic_snippet") or "").strip()
-                    
-                    # Sanity checks for negative values or invalid data
+
                     if views < 0 or likes < 0 or comments < 0:
-                        print(f"[Feedback] Skipping invalid analytics item (negative values): {item}")
                         continue
                     if likes > views:
-                        print(f"[Feedback] Skipping invalid analytics item (likes > views): {item}")
                         continue
-                    
-                    # Like rate = likes/views — target >3% for healthy engagement
+
                     like_rate = round((likes / views * 100), 1) if views > 0 else 0.0
-                    
-                    # Algorithm Score: Weight Likes (10x) and Views as reliable signals
-                    # (Instagram prioritizes likes and high like-rates for initial explore distribution)
                     score = views + (likes * 10) + (shares * 25) + (saves * 20) + (comments * 5) + int(like_rate * 50)
                     is_pinned = bool(item.get("is_pinned", False))
                     post_date = str(item.get("post_date") or "").strip()
 
-                    posts.append({
+                    dedup_key = (post_date, re.sub(r"\s+", " ", caption[:48].lower()))
+                    deduped_posts[dedup_key] = {
                         "caption": caption,
                         "views": views,
                         "likes": likes,
@@ -127,33 +122,44 @@ def summarize_feedback(limit=30):
                         "score": score,
                         "is_pinned": is_pinned,
                         "post_date": post_date,
-                    })
+                    }
                 except (ValueError, TypeError) as e:
                     print(f"[Feedback] Skipping malformed analytics item: {item} ({e})")
                     continue
 
-    if not posts:
-        posts = []
+    posts = list(deduped_posts.values())
 
     avg_views = int(sum(p["views"] for p in posts) / len(posts)) if posts else 0
     avg_likes = int(sum(p["likes"] for p in posts) / len(posts)) if posts else 0
     avg_like_rate = round(sum(p["like_rate"] for p in posts) / len(posts), 1) if posts else 0.0
     peak_views = max((p["views"] for p in posts), default=0)
 
+    # Track recent non-pinned performance separately so pinned viral posts don't mask recent dips
+    recent_non_pinned = sorted(
+        [p for p in posts if not p.get("is_pinned")],
+        key=lambda x: x.get("post_date", ""),
+        reverse=True,
+    )[:14]
+    recent_avg = (
+        int(sum(p["views"] for p in recent_non_pinned) / len(recent_non_pinned))
+        if recent_non_pinned
+        else avg_views
+    )
+
     # Like rate health check
     like_rate_status = "HEALTHY" if avg_like_rate >= 3.0 else ("IMPROVING" if avg_like_rate >= 1.5 else "LOW")
 
     lines = [
-        f"PERFORMANCE DATA ({len(posts)} reels tracked):",
-        f"Average: {avg_views} views, {avg_likes} likes per reel.",
+        f"PERFORMANCE DATA ({len(posts)} unique reels tracked):",
+        f"Overall Average: {avg_views} views, {avg_likes} likes | Last 14 reels avg: {recent_avg} views.",
         f"Like Rate: {avg_like_rate}% avg [{like_rate_status}] | Peak single reel: {peak_views} views",
         f"Scoring: views + (likes × 10). Higher likes = higher quality content.",
-        f"Like Rate target: >3% (currently {avg_like_rate}%) — in-video like bait overlay active to improve this.",
+        f"Goal: trigger SHARES (DMs), COMMENTS, and >100% WATCH TIME with pattern-interrupt visuals.",
     ]
 
     if posts:
-        # Sort pinned reels first (ordered by score), then all other reels (ordered by score)
-        posts.sort(key=lambda x: (1 if x.get("is_pinned") else 0, x["score"]), reverse=True)
+        # Rank ALL reels purely by performance score (limit pinned duplicates)
+        posts.sort(key=lambda x: x["score"], reverse=True)
         top = posts[:5]
         bottom = [p for p in posts if not p.get("is_pinned")][-3:] if len(posts) > 5 else []
 
@@ -236,6 +242,7 @@ def append_reel_outcome(topic, script_data, metadata):
         "topic": topic.strip(),
         "title": script_data.get("title") or metadata.get("title") or topic.strip(),
         "hook_framework": script_data.get("hook_framework") or metadata.get("hook_framework") or "",
+        "format_type": script_data.get("format_type") or metadata.get("format_type") or "hud_decode",
         "first_comment": metadata.get("first_comment") or "",
         "hashtags": metadata.get("hashtags") or [],
         "series_next_title": metadata.get("series_next_title") or "",  # Track Part 2 queue
@@ -297,3 +304,89 @@ def save_used_topic(topic):
         "topic": topic.strip(),
     }
     _append_to_jsonl_safe(USED_TOPICS_FILE, entry)
+
+
+_STOPWORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "in", "on", "at", "to", "for",
+    "of", "and", "or", "vs", "her", "his", "she", "he", "you", "your", "when",
+    "why", "what", "how", "this", "that", "with", "from", "about", "into", "it",
+    "its", "not", "no", "by", "as", "be", "do", "if", "so", "up", "my", "me",
+    "test", "truth", "secret", "real", "decoded", "signals", "signal", "girl",
+    "girls", "ladki", "jab", "woh", "wo", "tum", "kya", "hai", "hain", "ya",
+    "ke", "ki", "ka", "ko", "se", "me", "par", "pe", "bhi", "aur",
+}
+
+
+def _meaningful_tokens(text):
+    raw_text = str(text or "").lower()
+    words = re.findall(r"[a-z0-9\u0900-\u097f]+", raw_text)
+    return {w for w in words if len(w) >= 2 and w not in _STOPWORDS}
+
+
+def load_recent_titles(limit=40):
+    """Return recent reel titles from outcomes AND live analytics snapshots.
+
+    Reading from insta_analytics_history.jsonl ensures dedup survives even when
+    GitHub Actions cache (used_topics.jsonl) is cold or evicted.
+    """
+    titles = []
+    seen = set()
+
+    for item in reversed(_read_outcomes(limit=limit)):
+        title = str(item.get("title") or "").strip()
+        if title and title.lower() not in seen:
+            seen.add(title.lower())
+            titles.append(title)
+
+    history = _read_history(limit=1)
+    if history and isinstance(history[-1].get("analytics"), list):
+        recent_items = sorted(
+            [x for x in history[-1]["analytics"] if not x.get("is_pinned")],
+            key=lambda x: x.get("post_date", ""),
+            reverse=True,
+        )[:limit]
+        for item in recent_items:
+            snippet = str(item.get("topic_snippet") or "").strip()
+            title_part = snippet.split("  ")[0].strip() if snippet else ""
+            if title_part and title_part.lower() not in seen:
+                seen.add(title_part.lower())
+                titles.append(title_part)
+
+    return titles[:limit]
+
+
+def load_recent_formats(limit=5):
+    """Return the most recently used visual format_type values (newest last)."""
+    formats = []
+    for item in _read_outcomes(limit=limit):
+        fmt = str(item.get("format_type") or "").strip()
+        if fmt:
+            formats.append(fmt)
+    return formats
+
+
+def is_topic_or_title_similar(candidate, existing_items, threshold=0.52):
+    """Return True if candidate strongly overlaps conceptually with any recent topic/title."""
+    cand_norm = str(candidate or "").strip().lower()
+    if not cand_norm:
+        return False
+
+    cand_tokens = _meaningful_tokens(cand_norm)
+    for item in existing_items or []:
+        item_norm = str(item or "").strip().lower()
+        if not item_norm:
+            continue
+        if cand_norm == item_norm:
+            return True
+        if not cand_tokens:
+            continue
+        item_tokens = _meaningful_tokens(item_norm)
+        if not item_tokens:
+            continue
+        intersection = len(cand_tokens & item_tokens)
+        union = len(cand_tokens | item_tokens)
+        jaccard = intersection / union if union else 0.0
+        overlap_small = intersection / min(len(cand_tokens), len(item_tokens))
+        if jaccard >= threshold or (intersection >= 2 and overlap_small >= 0.65):
+            return True
+    return False

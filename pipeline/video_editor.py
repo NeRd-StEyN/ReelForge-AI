@@ -1,10 +1,14 @@
 from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, concatenate_videoclips, CompositeAudioClip
 import moviepy.video.fx.all as vfx
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features as _pil_features
 import numpy as np
 import os
 import random
 import urllib.request
+
+# Pillow 10+ removed Image.ANTIALIAS; MoviePy 1.0.3 resize() still references it.
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.LANCZOS
 
 
 def _contains_devanagari(text):
@@ -99,6 +103,23 @@ def _load_caption_font(font_size):
 
 # ── Karaoke-Style Subtitle Rendering ────────────────────────────────
 
+def _rgba_to_cropped_clip(img_or_arr, duration):
+    """Crop an RGBA PIL Image or ndarray to its non-transparent bounding box.
+
+    Cropping away transparent padding keeps pixel output 100% identical while
+    reducing MoviePy CompositeVideoClip alpha-blending work by 5-30x.
+    """
+    pil_img = Image.fromarray(img_or_arr) if not isinstance(img_or_arr, Image.Image) else img_or_arr
+    if pil_img.mode != "RGBA":
+        pil_img = pil_img.convert("RGBA")
+    bbox = pil_img.getbbox()
+    if not bbox:
+        # Empty transparent overlay — return tiny 2x2 transparent clip at (0,0)
+        return ImageClip(np.zeros((2, 2, 4), dtype=np.uint8)).set_duration(duration).set_position((0, 0))
+    cropped = pil_img.crop(bbox)
+    return ImageClip(np.array(cropped)).set_duration(duration).set_position((bbox[0], bbox[1]))
+
+
 def _draw_rounded_rect(draw, xy, radius, fill):
     """Draw a rounded rectangle as a subtitle background pill."""
     x1, y1, x2, y2 = xy
@@ -118,6 +139,22 @@ def _strip_unsupported_chars(text):
     # This aggressive whitelist removes ALL emojis, complex symbols, and unsupported foreign alphabets.
     return re.sub(r'[^\n\r\u0020-\u007E\u0900-\u097F\u2000-\u20CF]', '', str(text))
 
+def _shape_devanagari_if_needed(text):
+    """When Pillow lacks libraqm/HarfBuzz shaping, visually reorder Devanagari short-i (U+093F)
+    before its consonant cluster so it attaches on the left instead of jumping after the word."""
+    try:
+        if _pil_features.check("raqm"):
+            return text
+    except Exception:
+        pass
+    # Match optional nukta/halant consonant cluster followed by \u093f
+    return re.sub(
+        r"((?:[\u0915-\u0939\u0958-\u095F][\u093C]?\u094D)*[\u0915-\u0939\u0958-\u095F][\u093C]?)\u093F",
+        "\u093F\\1",
+        text,
+    )
+
+
 def create_text_image(text, size=(1080, 1920), font_size=100, highlight_word_index=-1):
     """Create premium karaoke-style subtitles with highlighted active word.
     
@@ -125,12 +162,12 @@ def create_text_image(text, size=(1080, 1920), font_size=100, highlight_word_ind
     - Semi-transparent dark pill background for readability
     - Bold stroke for contrast against any footage
     """
-    text = _strip_unsupported_chars(text)
+    text = _shape_devanagari_if_needed(_strip_unsupported_chars(text))
     img = Image.new('RGBA', size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     font = _load_caption_font(font_size)
-    highlight_font = _load_caption_font(int(font_size * 1.15))  # Slightly bigger for active word
+    highlight_font = _load_caption_font(int(font_size * 1.10))  # Crisp pop for active word
 
     if _contains_devanagari(text) and not _font_supports_devanagari(font):
         print(
@@ -185,13 +222,18 @@ def create_text_image(text, size=(1080, 1920), font_size=100, highlight_word_ind
     
     current_y = base_y
     for line_words, line_word_indices in lines:
-        full_line = " ".join(line_words)
-        full_w = draw.textlength(full_line, font=font)
+        # Compute exact total rendered line width accounting for highlighted word font scale
+        word_advances = []
+        for idx_pos, (w_txt, w_idx) in enumerate(zip(line_words, line_word_indices)):
+            f_used = highlight_font if (w_idx == highlight_word_index) else font
+            suffix = " " if idx_pos < len(line_words) - 1 else ""
+            word_advances.append(draw.textlength(w_txt + suffix, font=f_used))
+        full_w = sum(word_advances)
         x_start = (size[0] - full_w) / 2
 
         # Draw word by word for karaoke effect
         x_cursor = x_start
-        for i, (word, w_idx) in enumerate(zip(line_words, line_word_indices)):
+        for idx_pos, (word, w_idx) in enumerate(zip(line_words, line_word_indices)):
             is_active = (w_idx == highlight_word_index)
             use_font = highlight_font if is_active else font
             color = highlight_color if is_active else normal_color
@@ -204,10 +246,7 @@ def create_text_image(text, size=(1080, 1920), font_size=100, highlight_word_ind
 
             # Draw main text
             draw.text((x_cursor + 0, current_y + y_offset), word, font=use_font, fill=color)
-
-            # Advance cursor (use normal font width for consistent spacing)
-            word_w = draw.textlength(word + " ", font=font)
-            x_cursor += word_w
+            x_cursor += word_advances[idx_pos]
 
         current_y += int(font_size * 1.2) + line_spacing
 
@@ -250,7 +289,7 @@ def _prepare_visual_clip(visual_path, duration):
         scale = zoom_start + (zoom_end - zoom_start) * (t / max(0.1, duration))
         new_w = int(1080 * scale)
         new_h = int(1920 * scale)
-        pil_img = Image.fromarray(gf(t)).convert("RGB").resize((new_w, new_h), resample=Image.BICUBIC)
+        pil_img = Image.fromarray(gf(t)).convert("RGB").resize((new_w, new_h), resample=Image.BILINEAR)
         left = (new_w - 1080) // 2
         top = (new_h - 1920) // 2
         pil_img = pil_img.crop((left, top, left + 1080, top + 1920))
@@ -266,87 +305,82 @@ def _prepare_visual_clip(visual_path, duration):
 
 def _apply_cinematic_grade(clip):
     """Apply a warm cinematic colour grade to make stock footage look professionally graded.
-    
-    Effect: boost contrast, warm the shadows (red/orange push), cool the highlights (blue push).
-    This makes every clip look intentionally shot, not just pulled from a stock library.
-    Results in a consistent visual identity across all reels.
-    """
-    def grade_frame(frame):
-        # frame is H x W x 3 uint8 numpy array
-        f = frame.astype(np.float32)
 
-        # 1. Contrast boost: stretch luminance away from midpoint
+    Caches vignette geometry per frame shape so grading runs cleanly at high FPS.
+    """
+    _vignette_cache = {}
+
+    def grade_frame(frame):
+        h, w = frame.shape[:2]
+        vignette = _vignette_cache.get((h, w))
+        if vignette is None:
+            cx, cy = w / 2.0, h / 2.0
+            Y, X = np.ogrid[:h, :w]
+            dist = np.sqrt(((X - cx) / cx) ** 2 + ((Y - cy) / cy) ** 2)
+            vignette = np.clip(1.0 - dist * 0.30, 0.55, 1.0).astype(np.float32)
+            _vignette_cache[(h, w)] = vignette
+
+        f = frame.astype(np.float32)
         f = (f - 128.0) * 1.15 + 128.0
 
-        # 2. Shadow warmth: lift reds and suppress blues in dark areas
-        #    mask = how "dark" the pixel is (0.0 = bright, 1.0 = pure black)
-        luminance = (f[..., 0] * 0.299 + f[..., 1] * 0.587 + f[..., 2] * 0.114)
-        shadow_mask = np.clip(1.0 - luminance / 128.0, 0.0, 1.0)[..., np.newaxis]
-        f[..., 0] += 12.0 * shadow_mask[..., 0]  # warm red in shadows
-        f[..., 2] -= 10.0 * shadow_mask[..., 0]  # reduce blue in shadows
+        luminance = f[..., 0] * 0.299 + f[..., 1] * 0.587 + f[..., 2] * 0.114
+        shadow_mask = np.clip(1.0 - luminance / 128.0, 0.0, 1.0)
+        f[..., 0] += 12.0 * shadow_mask
+        f[..., 2] -= 10.0 * shadow_mask
 
-        # 3. Highlight cool: push slight blue in bright areas for cinematic split-tone
-        highlight_mask = np.clip((luminance - 180.0) / 75.0, 0.0, 1.0)[..., np.newaxis]
-        f[..., 2] += 8.0 * highlight_mask[..., 0]  # cool blue in highlights
-        f[..., 1] -= 4.0 * highlight_mask[..., 0]  # slightly desaturate highlights
+        highlight_mask = np.clip((luminance - 180.0) / 75.0, 0.0, 1.0)
+        f[..., 2] += 8.0 * highlight_mask
+        f[..., 1] -= 4.0 * highlight_mask
 
-        # 4. Slight vignette: darken edges to draw eye to centre
-        h, w = frame.shape[:2]
-        cx, cy = w / 2.0, h / 2.0
-        Y, X = np.ogrid[:h, :w]
-        dist = np.sqrt(((X - cx) / cx) ** 2 + ((Y - cy) / cy) ** 2)
-        vignette = np.clip(1.0 - dist * 0.30, 0.55, 1.0)[..., np.newaxis]
-        f = f * vignette
-
+        f *= vignette[..., np.newaxis]
         return np.clip(f, 0, 255).astype(np.uint8)
 
     return clip.fl_image(grade_frame)
 
 
 def _create_progress_bar_clip(total_duration, size=(1080, 1920), bar_height=8, color=(0, 240, 120)):
-    """Create an animated neon progress bar that fills left-to-right over total_duration.
-    
-    Psychologically proven to increase watch time: viewers subconsciously want
-    to 'finish' the bar. Placed at the very bottom edge of the frame.
-    The clip uses separate RGB + mask channels so MoviePy compositing never
-    tries to blit a 4-channel RGBA array into a 3-channel RGB buffer.
+    """Create an animated neon progress bar strip at the bottom edge of the frame.
+
+    Renders only a tiny (bar_height+2 x W) strip instead of a full 1080x1920 buffer
+    to keep compositing fast.
     """
-    def _make_rgba(t):
-        img = Image.new('RGBA', size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        progress = min(1.0, max(0.0, t / max(0.1, total_duration)))
-        bar_width = int(size[0] * progress)
-        bar_y = size[1] - bar_height - 2
-        if bar_width > 0:
-            # Main neon bar
-            draw.rectangle([0, bar_y, bar_width, bar_y + bar_height], fill=color + (220,))
-            # Bright leading-edge glow
-            glow_x = max(0, bar_width - 6)
-            draw.rectangle([glow_x, bar_y - 1, bar_width, bar_y + bar_height + 1],
-                           fill=(255, 255, 255, 160))
-        return np.array(img)   # shape (H, W, 4)
+    from moviepy.editor import VideoClip
+    strip_h = bar_height + 2
+    width = size[0]
 
     def make_rgb(t):
-        return _make_rgba(t)[:, :, :3]   # (H, W, 3) — RGB only
+        progress = min(1.0, max(0.0, t / max(0.1, total_duration)))
+        bar_w = int(width * progress)
+        rgb = np.zeros((strip_h, width, 3), dtype=np.uint8)
+        if bar_w > 0:
+            rgb[1 : 1 + bar_height, :bar_w] = color
+            glow_x = max(0, bar_w - 6)
+            rgb[:, glow_x:bar_w] = (255, 255, 255)
+        return rgb
 
     def make_mask(t):
-        return _make_rgba(t)[:, :, 3] / 255.0  # (H, W) — float mask
+        progress = min(1.0, max(0.0, t / max(0.1, total_duration)))
+        bar_w = int(width * progress)
+        mask = np.zeros((strip_h, width), dtype=np.float32)
+        if bar_w > 0:
+            mask[1 : 1 + bar_height, :bar_w] = 0.86
+            glow_x = max(0, bar_w - 6)
+            mask[:, glow_x:bar_w] = 0.65
+        return mask
 
-    from moviepy.editor import VideoClip
-    rgb_clip  = VideoClip(make_rgb,  duration=total_duration).set_duration(total_duration)
+    rgb_clip = VideoClip(make_rgb, duration=total_duration).set_duration(total_duration)
     mask_clip = VideoClip(make_mask, ismask=True, duration=total_duration).set_duration(total_duration)
-    return rgb_clip.set_mask(mask_clip)
+    return rgb_clip.set_mask(mask_clip).set_position((0, size[1] - strip_h))
 
 
-def _create_flash_frame(duration=0.08, size=(1080, 1920)):
-    """Create a brief white flash clip used as a pattern-interrupt between scenes.
-    
-    A 3-4 frame white flash at scene boundaries prevents scroll-away at cut points
-    (the most common viewer drop-off moment). Keeps attention locked.
+def _create_flash_frame(duration=0.07, size=(1080, 1920)):
+    """Create a brief subtle white flash overlay used as a pattern-interrupt on scene entry.
+
+    Overlaid at t=0.0 of Scene i>0 so total scene duration stays locked to narration.duration.
     """
-    img = Image.new('RGBA', size, (255, 255, 255, 200))
+    img = Image.new('RGBA', size, (255, 255, 255, 165))
     flash = ImageClip(np.array(img)).set_duration(duration)
-    flash = flash.crossfadein(duration * 0.4).crossfadeout(duration * 0.4)
+    flash = flash.crossfadeout(duration * 0.85)
     return flash
 
 
@@ -472,7 +506,7 @@ def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
         draw.text((x, current_y), line, font=font, fill=(255, 255, 255))
         current_y += line_h
 
-    hook_clip = ImageClip(np.array(img)).set_duration(duration)
+    hook_clip = _rgba_to_cropped_clip(img, duration)
     # Smooth fade-in over first 0.3s
     hook_clip = hook_clip.crossfadein(min(0.3, duration * 0.2))
     return hook_clip
@@ -522,7 +556,7 @@ def _create_follow_cta(duration=2.5, size=(1080, 1920)):
             draw.text((hx + ax, hy + ay), handle_text, font=font_handle, fill=(0, 0, 0))
     draw.text((hx, hy), handle_text, font=font_handle, fill=(255, 255, 255))
 
-    return ImageClip(np.array(img)).set_duration(duration)
+    return _rgba_to_cropped_clip(img, duration)
 
 
 # ── Background Music — Theme-Aware Multi-Track Pool ────────────────────────
@@ -531,39 +565,39 @@ def _create_follow_cta(duration=2.5, size=(1080, 1920)):
 _BG_MUSIC_POOL = {
     "horror": [
         # Track 1: from env var (user-configured)
-        {"url_env": "HORROR_BG_MUSIC_URL", "filename": "bg_horror_1.mp3", "volume": 0.28,
+        {"url_env": "HORROR_BG_MUSIC_URL", "filename": "bg_horror_1.mp3", "volume": 0.18,
          "fallback_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Gathering%20Darkness.mp3"},
         # Track 2-5: royalty-free horror/dark tracks
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Dark%20Fog.mp3",
-         "filename": "bg_horror_2.mp3", "volume": 0.28},
+         "filename": "bg_horror_2.mp3", "volume": 0.18},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Exhilarate.mp3",
-         "filename": "bg_horror_3.mp3", "volume": 0.28},
+         "filename": "bg_horror_3.mp3", "volume": 0.18},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Floating%20Cities.mp3",
-         "filename": "bg_horror_4.mp3", "volume": 0.28},
+         "filename": "bg_horror_4.mp3", "volume": 0.18},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Night%20Cave.mp3",
-         "filename": "bg_horror_5.mp3", "volume": 0.28},
+         "filename": "bg_horror_5.mp3", "volume": 0.18},
     ],
     "girl": [
         # Track 1: from env var (user-configured, currently Mesmerize)
-        {"url_env": "GIRL_BG_MUSIC_URL", "filename": "bg_girl_1.mp3", "volume": 0.22,
+        {"url_env": "GIRL_BG_MUSIC_URL", "filename": "bg_girl_1.mp3", "volume": 0.15,
          "fallback_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Mesmerize.mp3"},
         # Track 2-5: royalty-free romantic/chill/atmospheric tracks
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chill%20Wave.mp3",
-         "filename": "bg_girl_2.mp3", "volume": 0.22},
+         "filename": "bg_girl_2.mp3", "volume": 0.15},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heartbreaking.mp3",
-         "filename": "bg_girl_3.mp3", "volume": 0.22},
+         "filename": "bg_girl_3.mp3", "volume": 0.15},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Midnight%20Ride.mp3",
-         "filename": "bg_girl_4.mp3", "volume": 0.22},
+         "filename": "bg_girl_4.mp3", "volume": 0.15},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Relaxing%20Piano%20Music.mp3",
-         "filename": "bg_girl_5.mp3", "volume": 0.22},
+         "filename": "bg_girl_5.mp3", "volume": 0.15},
     ],
     "default": [
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chill%20Wave.mp3",
-         "filename": "bg_default_1.mp3", "volume": 0.22},
+         "filename": "bg_default_1.mp3", "volume": 0.15},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Mesmerize.mp3",
-         "filename": "bg_default_2.mp3", "volume": 0.22},
+         "filename": "bg_default_2.mp3", "volume": 0.15},
         {"url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Floating%20Cities.mp3",
-         "filename": "bg_default_3.mp3", "volume": 0.22},
+         "filename": "bg_default_3.mp3", "volume": 0.15},
     ],
 }
 
@@ -690,16 +724,19 @@ def _split_words(text):
 
 
 def _assign_timeline_to_scenes(scenes, word_timeline):
-    """Assign word events to scenes by each scene's script word count."""
+    """Assign word events to scenes proportionally to avoid cumulative TTS token drift."""
     if not scenes:
         return []
 
     timeline = list(word_timeline or [])
+    total_script_words = sum(max(1, len(_split_words(s.get('text', '')))) for s in scenes)
+    scale = (len(timeline) / total_script_words) if (total_script_words and timeline) else 1.0
+
     cursor = 0
     assignments = []
 
     for i, scene in enumerate(scenes):
-        desired = max(1, len(_split_words(scene.get('text', ''))))
+        desired = max(1, round(len(_split_words(scene.get('text', ''))) * scale))
         remaining_scenes = len(scenes) - i
         remaining_words = max(0, len(timeline) - cursor)
 
@@ -755,13 +792,12 @@ def _scene_durations_from_timeline(scene_word_events, total_duration):
 # heard in the rendered audio. This offset (in seconds) delays subtitle
 # appearance so the caption and voice land at the exact same moment.
 # Tune via env var SUBTITLE_SYNC_OFFSET_MS (default = 80ms).
-_SUBTITLE_SYNC_OFFSET = -0.050
+_SUBTITLE_SYNC_OFFSET = 0.040
 
-def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=1):
+def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=3):
     """Create karaoke-style rolling subtitle clips with per-word highlighting.
-    
-    Shows 2-3 words at a time. Each word gets highlighted in sequence while 
-    the others stay white — premium viral reel caption style.
+
+    Shows 3 words at a time: active word pops in cyan while context words stay white.
     """
     clips = []
     if not events:
@@ -804,13 +840,12 @@ def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per
             full_chunk = " ".join(chunk_words)
             text_img = create_text_image(
                 full_chunk,
-                font_size=100,
+                font_size=90,
                 highlight_word_index=word_pos,
             )
             txt_clip = (
-                ImageClip(text_img)
+                _rgba_to_cropped_clip(text_img, local_duration)
                 .set_start(local_start)
-                .set_duration(local_duration)
             )
             clips.append(txt_clip)
 
@@ -819,7 +854,7 @@ def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per
     return clips
 
 
-def _build_dynamic_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=1):
+def _build_dynamic_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=3):
     """Backward-compatible wrapper — uses karaoke style."""
     return _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk)
 
@@ -963,19 +998,21 @@ def _create_series_banner(title, duration, size=(1080, 1920)):
                 draw.text((x + ax, y + ay), line, font=font, fill=(0, 0, 0))
         draw.text((x, y), line, font=font, fill=(255, 255, 255))
 
-    banner_clip = ImageClip(np.array(img)).set_duration(duration)
-    return banner_clip
+    return _rgba_to_cropped_clip(img, duration)
 
 
-def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, content_theme="default", title=""):
-    """Combines voiceovers and visuals into a final video with karaoke subtitles."""
+def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, content_theme="default", title="", script_data=None):
+    """Combines voiceovers and visuals into a final video with format cards, SFX, and karaoke subtitles."""
     clips = []
+    script_data = script_data if isinstance(script_data, dict) else {"title": title, "scenes": scenes}
+    format_type = str(script_data.get("format_type") or "hud_decode").strip().lower()
+    use_rich_card = format_type in {"chat_simulator", "countdown_quiz", "myth_vs_reality"}
 
     # Detect content theme for music selection if not provided
     if content_theme == "default":
         domain = os.getenv("CONTENT_DOMAIN", "")
         content_theme = _detect_content_theme(scenes, domain)
-    print(f"Content theme detected: {content_theme}")
+    print(f"Content theme detected: {content_theme} | Visual format: {format_type}")
 
     # Continuous narration mode: one TTS file over multiple visual scenes.
     if isinstance(voiceovers, str):
@@ -1003,6 +1040,7 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                     scene_word_events[i],
                     scene_starts[i],
                     duration,
+                    words_per_chunk=3,
                 )
             if not subtitle_layers:
                 words = str(scene.get('text', '')).replace("\n", " ").split()
@@ -1015,14 +1053,14 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                             "start": scene_starts[i] + idx * dur_per_word,
                             "end": scene_starts[i] + (idx + 1) * dur_per_word
                         })
-                    subtitle_layers = _build_karaoke_subtitle_clips(fake_events, scene_starts[i], duration, words_per_chunk=1)
+                    subtitle_layers = _build_karaoke_subtitle_clips(fake_events, scene_starts[i], duration, words_per_chunk=3)
                 else:
                     subtitle_layers = []
 
-            # Hook overlay on first scene (first 2 seconds) — now with fixed Devanagari font
             extra_overlays = []
-            if i == 0:
-                hook_duration = min(2.0, duration * 0.4)
+            hook_duration = min(2.0, duration * 0.4)
+            # For rich card formats, the upper card already carries the visual hook cleanly
+            if i == 0 and not use_rich_card:
                 hook_overlay = _create_hook_overlay(
                     topic=scene.get("on_screen_text", scene.get("text", "")),
                     duration=hook_duration,
@@ -1035,12 +1073,9 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                 cta_overlay = _create_follow_cta(duration=cta_dur).set_start(max(0, duration - cta_dur))
                 extra_overlays.append(cta_overlay)
 
-            # (Removed static like-bait overlay based on AI critique. The voiceover handles comments now.)
-
-            # Dynamic header banner for series reels (e.g. Follow for Part 2)
-            # Starts only after hook_overlay finishes in Scene 1 to prevent visual collision
+            # Dynamic header banner for series/title — avoids colliding with Scene 1 hook_overlay
             if title:
-                if i == 0:
+                if i == 0 and not use_rich_card:
                     rem_dur = duration - hook_duration
                     if rem_dur > 0.8:
                         series_banner = _create_series_banner(title, rem_dur)
@@ -1051,30 +1086,58 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                     if series_banner:
                         extra_overlays.append(series_banner)
 
-            # Flash transition between scenes (pattern interrupt at cut points)
-            if i > 0:
-                flash = _create_flash_frame(duration=0.08)
-                clips.append(flash)
+            # Pattern-interrupt flash OVERLAID on scene entry (keeps exact audio/video sync!)
+            if i > 0 and duration > 0.25:
+                flash = _create_flash_frame(duration=0.07).set_start(0.0)
+                extra_overlays.append(flash)
 
             video_scene = CompositeVideoClip([clip] + subtitle_layers + extra_overlays)
             clips.append(video_scene)
 
         print("Concatenating clips...")
-        final_video = concatenate_videoclips(clips, method="compose")
+        final_video = concatenate_videoclips(clips, method="chain")
+        total_dur = narration.duration
+
+        # Render multi-format visual layers across the continuous timeline
+        format_layers = []
+        sfx_cues = []
+        try:
+            from pipeline.format_engine import build_format_overlays
+            format_layers, sfx_cues = build_format_overlays(
+                script_data, scene_starts, durations, total_dur
+            )
+            if format_layers:
+                print(f"[FormatEngine] Added {len(format_layers)} overlay layer(s) for '{format_type}'.")
+        except Exception as fmt_err:
+            print(f"[FormatEngine] Warning skipping format overlays: {fmt_err}")
 
         # Add neon progress bar across full video duration (proven watch-time booster)
-        total_dur = narration.duration
+        overlay_stack = [final_video] + format_layers
         try:
             progress_bar = _create_progress_bar_clip(total_dur)
-            final_video = CompositeVideoClip([final_video, progress_bar])
+            overlay_stack.append(progress_bar)
             print("[ProgressBar] Neon progress bar added.")
         except Exception as e:
             print(f"[ProgressBar] Warning: could not add progress bar: {e}")
 
-        # Mix theme-appropriate background music under the narration.
-        mixed_audio = _mix_background_music(narration, narration.duration, content_theme)
+        if len(overlay_stack) > 1:
+            final_video = CompositeVideoClip(overlay_stack)
+
+        # Mix background music + synthesized micro-SFX under the narration
+        mixed_audio = _mix_background_music(narration, total_dur, content_theme)
+        try:
+            from pipeline.sound_fx import build_sfx_clips
+            sfx_clips = build_sfx_clips(
+                scene_starts, durations, total_dur, format_type=format_type, sfx_cues=sfx_cues
+            )
+            if sfx_clips:
+                mixed_audio = CompositeAudioClip([mixed_audio] + sfx_clips)
+                print(f"[SFX] Mixed {len(sfx_clips)} sound design cue(s).")
+        except Exception as sfx_err:
+            print(f"[SFX] Warning skipping sound effects: {sfx_err}")
+
         final_video = final_video.set_audio(mixed_audio)
-        final_video = final_video.set_duration(narration.duration)
+        final_video = final_video.set_duration(total_dur)
 
         print(f"Writing file: {output_file}")
         final_video.write_videofile(
@@ -1084,17 +1147,23 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
             audio_codec="aac",
             bitrate="10000k",
             threads=4,
-            preset="medium",
+            preset="veryfast",
         )
 
-        # Generate cover thumbnail image for Instagram Story auto-posting
+        # Generate cover thumbnail image capturing Scene 1's active hook/card
         thumb_path = output_file.replace(".mp4", "_thumbnail.jpg")
         try:
             print(f"[Thumbnail] Saving cover thumbnail image frame to: {thumb_path}")
-            final_video.save_frame(thumb_path, t=min(1.0, max(0.1, final_video.duration * 0.1)))
-            print("[Thumbnail] ✅ Cover thumbnail image created successfully!")
+            thumb_t = min(0.6, max(0.2, final_video.duration * 0.05))
+            frame_arr = final_video.get_frame(thumb_t)
+            Image.fromarray(frame_arr).convert("RGB").save(thumb_path, "JPEG", quality=95)
+            print("[Thumbnail] Cover thumbnail image created successfully!")
         except Exception as e:
-            print(f"[Thumbnail] Warning: could not generate thumbnail frame: {e}")
+            print(f"[Thumbnail] Frame save failed ({e}) — generating fallback graphic thumbnail.")
+            try:
+                generate_thumbnail(title or "Psychology Decoded", output_path=thumb_path)
+            except Exception as thumb_err:
+                print(f"[Thumbnail] Warning: fallback thumbnail failed: {thumb_err}")
 
         return output_file
     
@@ -1117,7 +1186,7 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                     "start": idx * dur_per_word,
                     "end": (idx + 1) * dur_per_word
                 })
-            subtitle_layers = _build_karaoke_subtitle_clips(fake_events, 0.0, duration, words_per_chunk=1)
+            subtitle_layers = _build_karaoke_subtitle_clips(fake_events, 0.0, duration, words_per_chunk=3)
         else:
             subtitle_layers = []
             
@@ -1168,8 +1237,9 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
 
     thumb_path = output_file.replace(".mp4", "_thumbnail.jpg")
     try:
-        final_video.save_frame(thumb_path, t=min(1.0, max(0.1, final_video.duration * 0.1)))
-        print("[Thumbnail] ✅ Cover thumbnail image created successfully!")
+        thumb_t = min(1.0, max(0.1, final_video.duration * 0.1))
+        Image.fromarray(final_video.get_frame(thumb_t)).convert("RGB").save(thumb_path, "JPEG", quality=95)
+        print("[Thumbnail] Cover thumbnail image created successfully!")
     except Exception as e:
         print(f"[Thumbnail] Warning: could not generate thumbnail frame: {e}")
 
