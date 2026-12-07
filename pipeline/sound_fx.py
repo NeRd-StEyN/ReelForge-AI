@@ -153,9 +153,18 @@ def build_sfx_clips(scene_starts, scene_durations, total_duration, format_type="
     elif format_type == "myth_vs_reality":
         if len(scene_starts) >= 2:
             _add("reveal_hit", scene_starts[1], volume=0.38)
+        for cue_t in (sfx_cues or []):
+            _add("pop_msg", cue_t, volume=0.34)
+    elif format_type == "meter_gauge":
+        for cue_t in (sfx_cues or []):
+            _add("tick", cue_t, volume=0.35)
+        if len(scene_starts) >= 3:
+            _add("reveal_hit", scene_starts[2], volume=0.40)
     else:
         if len(scene_starts) >= 3:
             _add("pop_msg", scene_starts[1] + 0.15, volume=0.28)
             _add("reveal_hit", scene_starts[2], volume=0.32)
+        for cue_t in (sfx_cues or []):
+            _add("pop_msg", cue_t, volume=0.32)
 
     return clips

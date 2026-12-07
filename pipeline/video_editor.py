@@ -258,8 +258,8 @@ def create_text_image_simple(text, size=(1080, 1920), font_size=100):
     return create_text_image(text, size=size, font_size=font_size, highlight_word_index=-1)
 
 
-def _prepare_visual_clip(visual_path, duration):
-    """Load, fit, duration-lock, and apply Ken Burns zoom for 1080x1920 reels."""
+def _load_and_fit_clip(visual_path, duration, target_w=1080, target_h=1920):
+    """Load a video or image clip, duration-lock it, and center-crop to target dimensions."""
     if visual_path.endswith(('.mp4', '.mov')):
         clip = VideoFileClip(visual_path).set_duration(duration)
         if clip.duration < duration:
@@ -268,39 +268,91 @@ def _prepare_visual_clip(visual_path, duration):
         clip = ImageClip(visual_path).set_duration(duration)
 
     w, h = clip.size
-    target_ratio = 1080 / 1920
+    target_ratio = target_w / target_h
     current_ratio = w / h
 
     if current_ratio > target_ratio:
-        clip = clip.resize(height=1920)
+        clip = clip.resize(height=target_h)
         w_new = clip.size[0]
-        clip = clip.crop(x1=(w_new - 1080) / 2, y1=0, x2=(w_new + 1080) / 2, y2=1920)
+        clip = clip.crop(x1=(w_new - target_w) / 2, y1=0, x2=(w_new + target_w) / 2, y2=target_h)
     else:
-        clip = clip.resize(width=1080)
+        clip = clip.resize(width=target_w)
         h_new = clip.size[1]
-        clip = clip.crop(x1=0, y1=(h_new - 1920) / 2, x2=1080, y2=(h_new + 1920) / 2)
+        clip = clip.crop(x1=0, y1=(h_new - target_h) / 2, x2=target_w, y2=(h_new + target_h) / 2)
 
-    # Ken Burns slow zoom (1.0x -> 1.12x) for dynamic feel -- prevents static boring look.
-    zoom_start = 1.0
-    zoom_end = 1.12
+    return clip
 
-    def _ken_burns_frame(gf, t):
-        """Return an RGB uint8 numpy array of a zoomed+cropped frame."""
-        scale = zoom_start + (zoom_end - zoom_start) * (t / max(0.1, duration))
+
+def _prepare_visual_clip(visual_path, duration, scene_index=0, freeze_bw=False):
+    """Load, fit, duration-lock, and apply snappy hook punch / B&W freeze / Ken Burns zoom."""
+    clip = _load_and_fit_clip(visual_path, duration, 1080, 1920)
+    freeze_dur = min(0.65, duration * 0.35) if freeze_bw else 0.0
+    _frozen_cache = {}
+
+    def _dynamic_motion_frame(gf, t):
+        """Apply snappy hook zoom-out punch on Scene 0, optional B&W freeze, and Ken Burns zoom."""
+        is_frozen = freeze_bw and (t < freeze_dur)
+        if is_frozen:
+            if "frame" not in _frozen_cache:
+                raw = gf(0.0)
+                lum = (
+                    raw[..., 0].astype(np.float32) * 0.299
+                    + raw[..., 1].astype(np.float32) * 0.587
+                    + raw[..., 2].astype(np.float32) * 0.114
+                )
+                lum = np.clip((lum - 128.0) * 1.25 + 128.0, 0, 255).astype(np.uint8)
+                _frozen_cache["frame"] = np.stack([lum, lum, lum], axis=-1)
+            base_arr = _frozen_cache["frame"]
+            scale = 1.06
+        else:
+            t_eff = max(0.0, t - freeze_dur)
+            base_arr = gf(t_eff)
+            if scene_index == 0:
+                # Snappy hook zoom-out punch (1.18 -> 1.03 in 0.45s), then smooth push-in
+                if t < 0.45:
+                    p = t / 0.45
+                    ease = 1.0 - (1.0 - p) ** 2
+                    scale = 1.18 - 0.15 * ease
+                else:
+                    rem = max(0.1, duration - 0.45)
+                    scale = 1.03 + 0.09 * min(1.0, (t - 0.45) / rem)
+            else:
+                scale = 1.0 + 0.12 * (t_eff / max(0.1, duration - freeze_dur))
+
         new_w = int(1080 * scale)
         new_h = int(1920 * scale)
-        pil_img = Image.fromarray(gf(t)).convert("RGB").resize((new_w, new_h), resample=Image.BILINEAR)
+        pil_img = Image.fromarray(base_arr).convert("RGB").resize((new_w, new_h), resample=Image.BILINEAR)
         left = (new_w - 1080) // 2
         top = (new_h - 1920) // 2
         pil_img = pil_img.crop((left, top, left + 1080, top + 1920))
         return np.array(pil_img)
 
-    clip = clip.fl(_ken_burns_frame, apply_to="mask")
-
-    # Apply cinematic colour grade for professional look
+    clip = clip.fl(_dynamic_motion_frame, apply_to="mask")
     clip = _apply_cinematic_grade(clip)
-
     return clip
+
+
+def _prepare_split_visual_clip(top_path, bottom_path, duration, top_label="HER POV", bottom_label="YOUR POV"):
+    """Stack two contrasting B-roll clips vertically (Top: Her POV / Bottom: Your POV)."""
+    top_clip = _load_and_fit_clip(top_path, duration, 1080, 956).set_position((0, 0))
+    bot_clip = _load_and_fit_clip(bottom_path, duration, 1080, 956).set_position((0, 964))
+
+    # Crisp 8px glowing divider line + subtle corner POV badges
+    divider = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(divider)
+    draw.rectangle([0, 956, 1080, 964], fill=(0, 220, 255, 225))
+    lbl_font = _load_caption_font(26)
+    for lbl_txt, ly, bg in (
+        (top_label, 190, (220, 50, 75, 215)),
+        (bottom_label, 986, (10, 140, 165, 215)),
+    ):
+        tw = draw.textlength(lbl_txt, font=lbl_font)
+        _draw_rounded_rect(draw, (34, ly, 34 + tw + 34, ly + 44), 12, bg)
+        draw.text((51, ly + 8), lbl_txt, font=lbl_font, fill=(255, 255, 255))
+
+    badge_clip = _rgba_to_cropped_clip(divider, duration)
+    combined = CompositeVideoClip([top_clip, bot_clip, badge_clip], size=(1080, 1920)).set_duration(duration)
+    return _apply_cinematic_grade(combined)
 
 
 def _apply_cinematic_grade(clip):
@@ -514,28 +566,27 @@ def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
 
 def _create_follow_cta(duration=2.5, size=(1080, 1920)):
     """Create a niche-specific 'Follow for more' CTA text overlay for the last seconds.
-    
-    Now includes the account handle prominently so even muted viewers know who to follow.
+
+    Positioned at y=52% so it sits cleanly between upper format cards (y<=960)
+    and bottom karaoke subtitles (y>=1180) with zero overlap.
     """
     img = Image.new('RGBA', size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    font = _load_caption_font(58)
-    font_handle = _load_caption_font(46)
+    font = _load_caption_font(50)
+    font_handle = _load_caption_font(44)
 
-    # Niche-specific CTAs — rotated for variety
     cta_options = [
-        "फ़ॉलो करो — और सीक्रेट्स आएंगे!",
-        "रोज नयी psychology — follow karo!",
-        "सीखो psychology secrets — follow now!",
+        "Follow karo — daily psychology secrets!",
         "Part 2 chahiye? Follow kar lo!",
+        "रोज नयी psychology — follow karo!",
+        "Save + Follow for daily mindset shifts!",
     ]
-    cta_text = _strip_unsupported_chars(random.choice(cta_options))
+    cta_text = _shape_devanagari_if_needed(_strip_unsupported_chars(random.choice(cta_options)))
     handle_text = "@itsun.known6969"
 
-    # CTA line
     w = draw.textlength(cta_text, font=font)
     x = (size[0] - w) / 2
-    y = int(size[1] * 0.10)
+    y = int(size[1] * 0.52)
 
     # Removed the rigid black pill background for the CTA. 
     # Let the text sit cleanly on the screen using stroke outlining instead.
@@ -1001,12 +1052,13 @@ def _create_series_banner(title, duration, size=(1080, 1920)):
     return _rgba_to_cropped_clip(img, duration)
 
 
-def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, content_theme="default", title="", script_data=None):
-    """Combines voiceovers and visuals into a final video with format cards, SFX, and karaoke subtitles."""
+def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, content_theme="default", title="", script_data=None, alt_visuals=None):
+    """Combines voiceovers and visuals into a final video with format cards, SFX, split B-roll, and karaoke subtitles."""
     clips = []
     script_data = script_data if isinstance(script_data, dict) else {"title": title, "scenes": scenes}
     format_type = str(script_data.get("format_type") or "hud_decode").strip().lower()
-    use_rich_card = format_type in {"chat_simulator", "countdown_quiz", "myth_vs_reality"}
+    use_rich_card = format_type in {"chat_simulator", "countdown_quiz", "myth_vs_reality", "meter_gauge"}
+    alt_visuals = list(alt_visuals) if alt_visuals else []
 
     # Detect content theme for music selection if not provided
     if content_theme == "default":
@@ -1032,7 +1084,14 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
         for i, scene in enumerate(scenes):
             print(f"Processing clip {i+1}...")
             duration = durations[i]
-            clip = _prepare_visual_clip(visuals[i], duration)
+            alt_path = alt_visuals[i] if i < len(alt_visuals) else None
+            if alt_path and os.path.exists(alt_path) and alt_path != visuals[i]:
+                clip = _prepare_split_visual_clip(visuals[i], alt_path, duration)
+            else:
+                use_freeze_bw = bool(
+                    scene.get("freeze_bw") or (i == 1 and format_type in {"myth_vs_reality", "meter_gauge"})
+                )
+                clip = _prepare_visual_clip(visuals[i], duration, scene_index=i, freeze_bw=use_freeze_bw)
 
             subtitle_layers = []
             if i < len(scene_word_events) and scene_word_events[i]:

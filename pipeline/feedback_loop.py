@@ -219,6 +219,14 @@ def summarize_feedback(limit=30):
             for sq in series_queue[-3:]:
                 lines.append(f"  - {sq}")
 
+    fmt_perf = compute_format_performance(limit=limit)
+    if fmt_perf:
+        lines.extend(["", "FORMAT PERFORMANCE BREAKDOWN (by matched Instagram reels):"])
+        for fmt_name, stats in sorted(fmt_perf.items(), key=lambda x: x[1]["avg_score"], reverse=True):
+            lines.append(
+                f"  - {fmt_name}: {stats['count']} reel(s), avg {stats['avg_views']} views, avg {stats['avg_likes']} likes"
+            )
+
     if lines:
         lines.append("")
         lines.append(
@@ -363,6 +371,80 @@ def load_recent_formats(limit=5):
         if fmt:
             formats.append(fmt)
     return formats
+
+
+def compute_format_performance(limit=100):
+    """Cross-reference reel_outcomes.jsonl format_type against latest live Instagram metrics.
+
+    Returns dict: {format_type: {'count': int, 'avg_views': int, 'avg_likes': float, 'avg_score': float}}.
+    """
+    outcomes = _read_outcomes(limit=limit)
+    history = _read_history(limit=1)
+    if not outcomes or not history or not isinstance(history[-1].get("analytics"), list):
+        return {}
+
+    # Build lookup from normalized title prefix -> analytics metrics
+    by_title = {}
+    for item in history[-1]["analytics"]:
+        snippet = str(item.get("topic_snippet") or "").strip()
+        title_part = snippet.split("  ")[0].strip().lower()
+        if not title_part:
+            continue
+        views = int(item.get("views") or 0)
+        likes = int(item.get("likes") or 0)
+        score = views + (likes * 10)
+        if title_part not in by_title or views > by_title[title_part]["views"]:
+            by_title[title_part] = {"views": views, "likes": likes, "score": score}
+
+    buckets = {}
+    for out in outcomes:
+        fmt = str(out.get("format_type") or "").strip().lower()
+        title = str(out.get("title") or "").strip().lower()
+        if not fmt or not title:
+            continue
+        matched = by_title.get(title)
+        if not matched:
+            # Prefix fuzzy fallback in case caption was trimmed slightly
+            for k, v in by_title.items():
+                if k.startswith(title[:28]) or title.startswith(k[:28]):
+                    matched = v
+                    break
+        if matched:
+            buckets.setdefault(fmt, []).append(matched)
+
+    stats = {}
+    for fmt, items in buckets.items():
+        n = len(items)
+        stats[fmt] = {
+            "count": n,
+            "avg_views": int(sum(x["views"] for x in items) / n),
+            "avg_likes": round(sum(x["likes"] for x in items) / n, 1),
+            "avg_score": round(sum(x["score"] for x in items) / n, 1),
+        }
+    return stats
+
+
+def get_format_weights(formats, min_samples=2):
+    """Return adaptive multiplier weights per format based on empirical Instagram performance.
+
+    Formats with < min_samples retain neutral 1.0x exploration weight; proven winners
+    scale up to 2.5x while preserving exploration floor of 0.7x.
+    """
+    stats = compute_format_performance(limit=100)
+    eligible = {k: v for k, v in stats.items() if v["count"] >= min_samples}
+    if len(eligible) < 2:
+        return {f: 1.0 for f in formats}
+
+    baseline = max(1.0, sum(v["avg_score"] for v in eligible.values()) / len(eligible))
+    weights = {}
+    for f in formats:
+        if f in eligible:
+            ratio = eligible[f]["avg_score"] / baseline
+            weights[f] = round(max(0.7, min(2.5, ratio)), 2)
+        else:
+            # Slight exploration boost for untested formats
+            weights[f] = 1.25
+    return weights
 
 
 def is_topic_or_title_similar(candidate, existing_items, threshold=0.52):

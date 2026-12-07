@@ -11,6 +11,7 @@ All overlays sit strictly inside the 1080x1920 upper-middle safe zone (y=240..98
 so they never collide with the top banner (y~76) or karaoke subtitles (y~1305).
 """
 
+import re
 from PIL import Image, ImageDraw
 
 from pipeline.video_editor import _load_caption_font, _draw_rounded_rect, _strip_unsupported_chars, _rgba_to_cropped_clip
@@ -373,7 +374,7 @@ def _build_split_overlays(script_data, scene_starts, scene_durations, total_dura
     reality_text = str(split.get("reality") or "She is actually testing your composure & value.").strip()
 
     s0_dur = scene_durations[0] if scene_durations else min(4.0, total_duration * 0.25)
-    reveal_start = scene_starts[1] if len(scene_starts) >= 2 else s0_dur
+    reveal_start = min(max(0.3, total_duration - 0.35), scene_starts[1] if len(scene_starts) >= 2 else s0_dur)
     reveal_dur = max(0.3, total_duration - reveal_start)
 
     clips = [
@@ -440,7 +441,7 @@ def _build_hud_overlays(script_data, scene_starts, scene_durations, total_durati
 
     s0_dur = scene_durations[0] if scene_durations else min(4.0, total_duration * 0.25)
     mid_start = scene_starts[1] if len(scene_starts) >= 2 else s0_dur
-    late_start = scene_starts[2] if len(scene_starts) >= 3 else mid_start
+    late_start = min(max(0.3, total_duration - 0.35), scene_starts[2] if len(scene_starts) >= 3 else mid_start)
 
     clips = []
     # Phase 1: Reticle scanner on opening hook + reveal
@@ -455,9 +456,162 @@ def _build_hud_overlays(script_data, scene_starts, scene_durations, total_durati
     return clips, []
 
 
+# ── Format 5: Attraction / Red-Flag Score Meter Gauge ──────────────────────
+
+def _meter_color(pct, mode="drop"):
+    """Return dynamic RGB accent based on percentage and drop/rise direction."""
+    if mode == "rise":
+        if pct >= 70:
+            return (0, 235, 140)
+        if pct >= 40:
+            return (255, 195, 0)
+        return (255, 82, 82)
+    # Default drop mode (high green -> warning amber -> danger red)
+    if pct >= 65:
+        return (0, 235, 140)
+    if pct >= 38:
+        return (255, 195, 0)
+    return (255, 78, 78)
+
+
+def _render_meter_card(title, pct, stage_label, mode="drop", footer_cta="", size=(1080, 1920)):
+    """Render an animated Attraction / Red-Flag Meter card in the safe upper zone."""
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    card_x1, card_y1 = 85, 275
+    card_x2, card_y2 = 995, 735
+    accent = _meter_color(pct, mode=mode)
+
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 30, (14, 18, 28, 232))
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=30, outline=accent + (210,), width=3)
+
+    tag_font = _load_caption_font(26)
+    tag_txt = _strip_unsupported_chars(title).upper()[:34]
+    tw = draw.textlength(tag_txt, font=tag_font)
+    _draw_rounded_rect(draw, ((size[0] - tw) / 2 - 24, card_y1 + 22, (size[0] + tw) / 2 + 24, card_y1 + 66), 14, accent + (45,))
+    draw.text(((size[0] - tw) / 2, card_y1 + 30), tag_txt, font=tag_font, fill=accent)
+
+    # Big numeric readout
+    pct_font = _load_caption_font(112)
+    pct_txt = f"{int(pct)}%"
+    pw = draw.textlength(pct_txt, font=pct_font)
+    _draw_text_with_shadow(draw, ((size[0] - pw) / 2, card_y1 + 88), pct_txt, pct_font, accent)
+
+    # Horizontal gauge bar
+    bx1, bx2 = card_x1 + 54, card_x2 - 54
+    by1, by2 = card_y1 + 240, card_y1 + 276
+    _draw_rounded_rect(draw, (bx1, by1, bx2, by2), 18, (34, 42, 58, 255))
+    fill_w = max(24, int((bx2 - bx1) * max(0.05, min(1.0, pct / 100.0))))
+    _draw_rounded_rect(draw, (bx1, by1, bx1 + fill_w, by2), 18, accent + (255,))
+
+    # Stage label
+    lbl_font = _load_caption_font(36)
+    lbl_lines = _wrap_text(draw, stage_label, lbl_font, 810)[:2]
+    ly = card_y1 + 300
+    for ln in lbl_lines:
+        lw = draw.textlength(ln, font=lbl_font)
+        _draw_text_with_shadow(draw, ((size[0] - lw) / 2, ly), ln, lbl_font, (255, 255, 255))
+        ly += 44
+
+    if footer_cta:
+        f_font = _load_caption_font(28)
+        ftxt = _strip_unsupported_chars(footer_cta)
+        fw = draw.textlength(ftxt, font=f_font)
+        draw.text(((size[0] - fw) / 2, card_y2 - 56), ftxt, font=f_font, fill=(180, 210, 235))
+
+    return img
+
+
+def _build_meter_overlays(script_data, scene_starts, scene_durations, total_duration, end_cap=None):
+    meter = script_data.get("meter_data") or {}
+    title = str(meter.get("title") or "ATTRACTION METER").strip()
+    mode = str(meter.get("mode") or "drop").strip().lower()
+    if mode not in {"drop", "rise"}:
+        mode = "drop"
+    try:
+        start_pct = int(meter.get("start_pct", 85 if mode == "drop" else 20))
+        end_pct = int(meter.get("end_pct", 18 if mode == "drop" else 92))
+    except (ValueError, TypeError):
+        start_pct, end_pct = (85, 18) if mode == "drop" else (20, 92)
+
+    mid_pct = int((start_pct + end_pct) / 2)
+    start_lbl = str(meter.get("start_label") or "First Impression").strip()
+    mid_lbl = str(meter.get("mid_label") or "When You Make This Mistake...").strip()
+    end_lbl = str(meter.get("end_label") or "Final Attraction Score").strip()
+    footer = str(script_data.get("verdict_badge") or "Save this before texting next time!").strip()
+
+    limit_t = end_cap if end_cap is not None else total_duration
+    s0_end = min(limit_t, scene_starts[1] if len(scene_starts) >= 2 else total_duration * 0.3)
+    s1_end = min(limit_t, scene_starts[2] if len(scene_starts) >= 3 else total_duration * 0.6)
+
+    clips = []
+    sfx_cues = []
+    if s0_end > 0.15:
+        img1 = _render_meter_card(title, start_pct, start_lbl, mode=mode)
+        clips.append(_rgba_to_cropped_clip(img1, s0_end).set_start(0.0))
+    if s1_end > s0_end + 0.15:
+        img2 = _render_meter_card(title, mid_pct, mid_lbl, mode=mode)
+        clips.append(_rgba_to_cropped_clip(img2, s1_end - s0_end).set_start(s0_end))
+        sfx_cues.append(s0_end)
+    if limit_t > s1_end + 0.15:
+        img3 = _render_meter_card(title, end_pct, end_lbl, mode=mode, footer_cta=footer)
+        clips.append(_rgba_to_cropped_clip(img3, limit_t - s1_end).set_start(s1_end))
+        sfx_cues.append(s1_end)
+
+    return clips, sfx_cues
+
+
+# ── High-Save 3-Rule Cheat Sheet Rapid Finale Card ────────────────────────────
+
+def _render_cheat_sheet_card(items, size=(1080, 1920)):
+    """Render a crisp 3-rule save-bait checklist card for the final ~1.8 seconds."""
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    card_x1, card_y1 = 90, 275
+    card_x2, card_y2 = 990, 745
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 30, (12, 20, 30, 240))
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=30, outline=(0, 240, 140, 245), width=3)
+
+    hdr_font = _load_caption_font(28)
+    hdr_txt = "SAVE THIS 3-RULE CHEAT SHEET"
+    hw = draw.textlength(hdr_txt, font=hdr_font)
+    _draw_rounded_rect(draw, ((size[0] - hw) / 2 - 26, card_y1 + 24, (size[0] + hw) / 2 + 26, card_y1 + 70), 14, (0, 240, 140, 255))
+    draw.text(((size[0] - hw) / 2, card_y1 + 32), hdr_txt, font=hdr_font, fill=(10, 18, 24))
+
+    row_font = _load_caption_font(36)
+    num_font = _load_caption_font(30)
+    cur_y = card_y1 + 104
+    for idx, item in enumerate(items[:3], start=1):
+        clean_item = re.sub(r"^\d+[\).\s]+", "", _strip_unsupported_chars(item)).strip()
+        if not clean_item:
+            continue
+        _draw_rounded_rect(draw, (card_x1 + 36, cur_y, card_x2 - 36, cur_y + 94), 20, (24, 34, 48, 240))
+        # Number badge
+        _draw_rounded_rect(draw, (card_x1 + 54, cur_y + 20, card_x1 + 108, cur_y + 74), 14, (0, 220, 255, 255))
+        nw = draw.textlength(str(idx), font=num_font)
+        draw.text((card_x1 + 54 + (54 - nw) / 2, cur_y + 28), str(idx), font=num_font, fill=(10, 18, 24))
+
+        lines = _wrap_text(draw, clean_item, row_font, 690)[:2]
+        ry = cur_y + (26 if len(lines) == 1 else 10)
+        for ln in lines:
+            _draw_text_with_shadow(draw, (card_x1 + 128, ry), ln, row_font, (255, 255, 255))
+            ry += 40
+        cur_y += 110
+
+    return img
+
+
 # ── Public Dispatcher ─────────────────────────────────────────────────────────
 
-SUPPORTED_FORMATS = ("chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode")
+SUPPORTED_FORMATS = (
+    "chat_simulator",
+    "countdown_quiz",
+    "myth_vs_reality",
+    "hud_decode",
+    "meter_gauge",
+)
 
 
 def build_format_overlays(script_data, scene_starts, scene_durations, total_duration):
@@ -469,14 +623,33 @@ def build_format_overlays(script_data, scene_starts, scene_durations, total_dura
         return [], []
 
     fmt = str(script_data.get("format_type") or "hud_decode").strip().lower()
+    cheat_items = [str(x).strip() for x in (script_data.get("cheat_sheet") or []) if str(x).strip()]
+    use_cheat = (
+        len(cheat_items) >= 2
+        and fmt in {"hud_decode", "meter_gauge", "myth_vs_reality"}
+        and total_duration >= 3.5
+    )
+    cheat_dur = min(1.85, (scene_durations[-1] * 0.65) if scene_durations else 1.8) if use_cheat else 0.0
+    end_cap = max(1.0, total_duration - cheat_dur) if use_cheat else total_duration
+
     try:
         if fmt == "chat_simulator":
             return _build_chat_overlays(script_data, scene_starts, scene_durations, total_duration)
         if fmt == "countdown_quiz":
             return _build_quiz_overlays(script_data, scene_starts, scene_durations, total_duration)
         if fmt == "myth_vs_reality":
-            return _build_split_overlays(script_data, scene_starts, scene_durations, total_duration)
-        return _build_hud_overlays(script_data, scene_starts, scene_durations, total_duration)
+            clips, cues = _build_split_overlays(script_data, scene_starts, scene_durations, end_cap)
+        elif fmt == "meter_gauge":
+            clips, cues = _build_meter_overlays(script_data, scene_starts, scene_durations, total_duration, end_cap=end_cap)
+        else:
+            clips, cues = _build_hud_overlays(script_data, scene_starts, scene_durations, end_cap)
+
+        if use_cheat and cheat_dur > 0.35:
+            cheat_img = _render_cheat_sheet_card(cheat_items)
+            clips.append(_rgba_to_cropped_clip(cheat_img, cheat_dur).set_start(end_cap))
+            cues.append(end_cap)
+
+        return clips, cues
     except Exception as exc:
         print(f"[FormatEngine] Warning rendering format '{fmt}': {exc}")
         return [], []

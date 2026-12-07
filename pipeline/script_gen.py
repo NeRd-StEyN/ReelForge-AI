@@ -412,12 +412,15 @@ def _pick_hook_framework(analytics_data=None, feedback_summary=""):
 
 
 def _pick_format_type(topic):
-    """Select one of the 4 rotating viral visual formats while preventing consecutive repeats."""
+    """Select one of the 5 rotating viral formats using adaptive performance weights."""
+    pool = ["chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode", "meter_gauge"]
     try:
-        from pipeline.feedback_loop import load_recent_formats
+        from pipeline.feedback_loop import load_recent_formats, get_format_weights
         recent = load_recent_formats(limit=3)
+        perf_weights = get_format_weights(pool)
     except Exception:
         recent = []
+        perf_weights = {f: 1.0 for f in pool}
 
     last_fmt = recent[-1] if recent else ""
     t_lower = str(topic or "").lower()
@@ -426,17 +429,21 @@ def _pick_format_type(topic):
         "online", "chat", "typing", "voice note", "unsend", "meme", "block",
     )
     quiz_signals = ("test", "quiz", "or ", "vs ", "trap", "friendzone")
+    meter_signals = ("drop", "kill", "mistake", "ruin", "score", "red flag", "lose", "scarcity", "available")
 
     if any(k in t_lower for k in digital_signals) and last_fmt != "chat_simulator":
         chosen = "chat_simulator"
+    elif any(k in t_lower for k in meter_signals) and last_fmt != "meter_gauge":
+        chosen = "meter_gauge"
     else:
-        pool = ["chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode"]
         candidates = [f for f in pool if f != last_fmt] or pool
-        if any(k in t_lower for k in quiz_signals) and "countdown_quiz" in candidates:
-            weights = [1.5 if f == "countdown_quiz" else 1.0 for f in candidates]
-            chosen = random.choices(candidates, weights=weights, k=1)[0]
-        else:
-            chosen = random.choice(candidates)
+        weights = []
+        for f in candidates:
+            w = float(perf_weights.get(f, 1.0))
+            if f == "countdown_quiz" and any(k in t_lower for k in quiz_signals):
+                w *= 1.4
+            weights.append(w)
+        chosen = random.choices(candidates, weights=weights, k=1)[0]
 
     print(f"[FormatEngine] Selected reel format: '{chosen}' (last: '{last_fmt or 'none'}')")
     return chosen
@@ -449,7 +456,7 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
     Language rules:
     - Narration text MUST be in natural, conversational Hindi using STRICTLY Devanagari script (e.g. "लड़कियां" NOT "ladkiyan").
     - Keep pronunciation natural for Hindi TTS. Use conversational phrasing that flows smoothly when spoken.
-    - CRITICAL: The `title`, `on_screen_text`, and visual card fields (`chat_messages`, `quiz_options`, `split_compare`, `hud_badge`, `verdict_badge`) MUST be in crisp English or Roman Hinglish (no emojis/Devanagari inside overlay card fields so typography renders cleanly).
+    - CRITICAL: The `title`, `on_screen_text`, and visual card fields (`chat_messages`, `quiz_options`, `split_compare`, `meter_data`, `cheat_sheet`, `hud_badge`, `verdict_badge`) MUST be in crisp English or Roman Hinglish (no emojis/Devanagari inside overlay card fields so typography renders cleanly).
     """ if language in {"hindi", "hi", "hi-in"} else ""
 
     # Check if this is a continuation part and retrieve the previous script to ensure continuity
@@ -520,10 +527,19 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
     """,
         "hud_decode": """
     ── SELECTED VISUAL FORMAT: hud_decode (Body-Language & Micro-Signal Scanner) ──
-    Top scanner pill + focal reticle + Scene 3 verdict pill.
+    Top scanner pill + focal reticle + Scene 3 verdict pill + final 1.8s 3-rule checklist.
     Include:
       - `hud_badge`: "<3-4 word tag e.g. SIGNAL // EYE CONTACT>"
       - `verdict_badge`: "<4-7 word share/debate trigger e.g. Send to a bro who misses this!>"
+      - `cheat_sheet`: EXACTLY 3 ultra-short actionable rules (3-5 words each) for the high-save finale!
+    """,
+        "meter_gauge": """
+    ── SELECTED VISUAL FORMAT: meter_gauge (Animated Attraction / Red-Flag Score Meter) ──
+    Upper card animates an attraction/interest score from start_pct -> mid -> end_pct across Scenes 1-3, ending with a 3-rule cheat sheet!
+    Include:
+      - `meter_data`: {"title": "ATTRACTION METER", "start_pct": 85, "end_pct": 18, "start_label": "<3-5 word start state>", "mid_label": "<3-5 word mistake/trigger>", "end_label": "<3-5 word outcome>", "mode": "drop"} (or mode="rise" with start_pct=20, end_pct=92)
+      - `verdict_badge`: "<4-7 word question e.g. Which mistake kills it fastest?>"
+      - `cheat_sheet`: EXACTLY 3 short high-value takeaways (3-5 words each).
     """,
     }
     format_block = format_instructions_map.get(chosen_format, format_instructions_map["hud_decode"])
@@ -531,8 +547,9 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
     format_schema_extra = {
         "chat_simulator": '"chat_messages": [{"sender": "her", "label": "HER TEXT", "text": "..."}, {"sender": "bad_you", "label": "NEEDY REPLY (AVOID)", "text": "..."}, {"sender": "good_you", "label": "HIGH VALUE MOVE", "text": "..."}],\n        "verdict_badge": "Comment: Old You or New You?",',
         "countdown_quiz": '"quiz_options": {"a": "Option A short text", "b": "Option B short text", "answer": "A"},',
-        "myth_vs_reality": '"split_compare": {"myth": "What guys usually assume", "reality": "The real psychological truth"},',
-        "hud_decode": '"hud_badge": "SIGNAL // MICRO CUE",\n        "verdict_badge": "Send to a bro who needs this!",',
+        "myth_vs_reality": '"split_compare": {"myth": "What guys usually assume", "reality": "The real psychological truth"},\n        "cheat_sheet": ["1. Rule one", "2. Rule two", "3. Rule three"],',
+        "hud_decode": '"hud_badge": "SIGNAL // MICRO CUE",\n        "verdict_badge": "Send to a bro who needs this!",\n        "cheat_sheet": ["1. Rule one", "2. Rule two", "3. Rule three"],',
+        "meter_gauge": '"meter_data": {"title": "ATTRACTION METER", "start_pct": 85, "end_pct": 18, "start_label": "Initial Spark", "mid_label": "When You Over-Text", "end_label": "Attraction Lost", "mode": "drop"},\n        "verdict_badge": "Which mistake hurts most?",\n        "cheat_sheet": ["1. Keep mystery alive", "2. Match her effort", "3. Never chase"],',
     }.get(chosen_format, "")
 
     prompt = f"""
@@ -567,10 +584,12 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
 
     RULES:
     1. Narration text (`text`) MUST be in fluent, natural Devanagari Hindi. Use conversational, punchy sentence rhythm.
-    2. NEVER use generic AI cliches ("dekho dosto", "aaj hum baat karenge", "psychology kehti hai").
-    3. `title`: Catchy English hook title (3-6 words). Vary structure — do NOT just copy "Her X: Test or Y?" every time.
-    4. `visual_keyword`: Provide cinematic, SITUATIONAL B-roll search terms (e.g. "man checking phone in dark room", "couple awkward silence cafe", "woman looking away contemplative street"). Avoid abstract words like 'psychology' or 'brain'.
-    5. Output STRICT JSON ONLY. Do NOT include markdown code fences or conversational text.
+    2. DUAL-VOICE HOOK (optional): On Scene 1, if quoting what she says/thinks/texts (e.g., "मैं अभी थोड़ा बिज़ी हूँ..." or first-person female perspective), set `"speaker": "her"` on Scene 1 and `"speaker": "host"` on Scenes 2-4! Otherwise set `"speaker": "host"` on all scenes.
+    3. SPLIT-SCREEN POV (optional for `myth_vs_reality` or contrasting dynamics): On Scene 1, you may optionally include `"visual_keyword_alt"` (e.g. "man thinking alone dark room" paired with `"visual_keyword": "woman smiling at phone cafe"`) for a dual-POV split screen!
+    4. NEVER use generic AI cliches ("dekho dosto", "aaj hum baat karenge", "psychology kehti hai").
+    5. `title`: Catchy English hook title (3-6 words). Vary structure — do NOT just copy "Her X: Test or Y?" every time.
+    6. `visual_keyword`: Provide cinematic, SITUATIONAL B-roll search terms (e.g. "man checking phone in dark room", "couple awkward silence cafe", "woman looking away contemplative street"). Avoid abstract words like 'psychology' or 'brain'.
+    7. Output STRICT JSON ONLY. Do NOT include markdown code fences or conversational text.
 
     JSON SCHEMA:
     {{
@@ -581,6 +600,7 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
         "scenes": [
             {{
                 "id": 1,
+                "speaker": "host",
                 "text": "Scene 1 Hindi narration in Devanagari",
                 "on_screen_text": "3-5 word English hook",
                 "visual_keyword": "cinematic situational b-roll term",
@@ -589,6 +609,7 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
             }},
             {{
                 "id": 2,
+                "speaker": "host",
                 "text": "Scene 2 Hindi narration in Devanagari",
                 "visual_keyword": "cinematic b-roll term",
                 "visual_mood": "dramatic",
@@ -596,6 +617,7 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
             }},
             {{
                 "id": 3,
+                "speaker": "host",
                 "text": "Scene 3 Hindi narration in Devanagari",
                 "visual_keyword": "cinematic b-roll term",
                 "visual_mood": "confident",
@@ -603,6 +625,7 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
             }},
             {{
                 "id": 4,
+                "speaker": "host",
                 "text": "Scene 4 Hindi narration in Devanagari with comment trigger",
                 "visual_keyword": "cinematic b-roll term",
                 "visual_mood": "warm",
@@ -645,7 +668,7 @@ def generate_script_payload(topic, analytics_data=None, feedback_summary="", max
                         feedback_summary=feedback_summary,
                     )["name"]
                 if "format_type" not in payload or payload.get("format_type") not in {
-                    "chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode"
+                    "chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode", "meter_gauge"
                 }:
                     payload["format_type"] = chosen_format
 

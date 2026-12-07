@@ -45,6 +45,7 @@ def _generate_ai_caption(topic, script_data):
         "countdown_quiz": "This reel is an interactive 3-second A vs B psychology test. Engagement trigger MUST challenge viewers to comment their guess (A or B)!",
         "myth_vs_reality": "This reel contrasts what guys assume vs the brutal psychological truth. Engagement trigger MUST invite debate on which side is right.",
         "hud_decode": "This reel decodes a subtle subconscious behavioral signal. Hook MUST state this specific signal cleanly.",
+        "meter_gauge": "This reel tracks an animated attraction/interest drop or rise score. Hook MUST mention the exact attraction shift/mistake.",
     }.get(format_type, "")
 
     json_prompt = f"""

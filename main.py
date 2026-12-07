@@ -9,7 +9,11 @@ if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 
 from pipeline.script_gen import generate_script_payload
-from pipeline.voice_gen import run_generate_voiceover, run_generate_voiceover_with_timestamps
+from pipeline.voice_gen import (
+    run_generate_voiceover,
+    run_generate_voiceover_with_timestamps,
+    run_generate_dual_voiceover_with_timestamps,
+)
 from pipeline.visual_gen import fetch_pexels_video, fetch_pexels_image, create_placeholder_image
 from pipeline.video_editor import create_video
 from pipeline.seo_gen import generate_seo_metadata, save_metadata
@@ -43,6 +47,7 @@ def cleanup_generated_assets():
     """Remove old generated scene files so each run starts clean."""
     patterns = [
         "assets/audio/scene_*.mp3",
+        "assets/audio/_dual_seg_*.mp3",
         "assets/audio/full_narration.mp3",
         "assets/video/scene_*.mp4",
         "assets/images/scene_*.jpg",
@@ -110,6 +115,7 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
     use_single_narration = _env_flag("SINGLE_NARRATION_MODE", "true")
     voiceover_paths = []
     visual_paths = []
+    alt_visual_paths = []
     word_timeline = None
     
     # Create asset folders if they don't exist
@@ -154,20 +160,48 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
             visual_paths.append(visual_path)
         else:
             visual_paths.append(visual_path)
+
+        # Optional split-screen dual-POV secondary visual (e.g. Scene 1 contrast)
+        alt_kw = str(scene.get("visual_keyword_alt") or "").strip()
+        alt_res = None
+        if alt_kw:
+            alt_path = f"assets/video/scene_{i+1}_alt.mp4"
+            alt_res = fetch_pexels_video(alt_kw, alt_path, visual_mood=visual_mood, scene_index=i + 4)
+            if not alt_res:
+                alt_path = f"assets/images/scene_{i+1}_alt.jpg"
+                alt_res = fetch_pexels_image(alt_kw, alt_path, visual_mood=visual_mood, scene_index=i + 4)
+        alt_visual_paths.append(alt_res)
             
     if use_single_narration:
-        print("Generating one continuous narration track for smoother voice flow...")
-        full_narration_text = " ".join(
-            " ".join(str(scene.get('text', '')).replace("\n", " ").split())
-            for scene in scenes
-        ).strip()
         full_narration_path = "assets/audio/full_narration.mp3"
-        _, word_timeline = run_generate_voiceover_with_timestamps(
-            full_narration_text,
-            full_narration_path,
-            voice=tts_voice,
-            rate=tts_rate,
+        has_dual_speaker = any(
+            str(s.get("speaker") or "").strip().lower() in {"her", "she", "female", "girl"}
+            for s in scenes
         )
+        if has_dual_speaker:
+            print("[Voice] Dual-speaker script detected — stitching female/male dialogue track...")
+            try:
+                _, word_timeline = run_generate_dual_voiceover_with_timestamps(
+                    scenes,
+                    full_narration_path,
+                    rate=tts_rate,
+                )
+            except Exception as dual_err:
+                print(f"[Voice] Dual-voice fallback to single voice ({dual_err})")
+                has_dual_speaker = False
+
+        if not has_dual_speaker:
+            print("Generating one continuous narration track for smoother voice flow...")
+            full_narration_text = " ".join(
+                " ".join(str(scene.get('text', '')).replace("\n", " ").split())
+                for scene in scenes
+            ).strip()
+            _, word_timeline = run_generate_voiceover_with_timestamps(
+                full_narration_text,
+                full_narration_path,
+                voice=tts_voice,
+                rate=tts_rate,
+            )
         voice_input = full_narration_path
     else:
         voice_input = voiceover_paths
@@ -189,6 +223,7 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
         content_theme="default",  # Auto-detected from scenes + domain inside create_video
         title=metadata.get('title', ''),  # Pass title to allow dynamic header banners for series
         script_data=script_json,
+        alt_visuals=alt_visual_paths,
     )
     
     # 6. Auto Send to Make.com
