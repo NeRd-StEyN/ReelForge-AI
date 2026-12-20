@@ -286,7 +286,7 @@ def _load_and_fit_clip(visual_path, duration, target_w=1080, target_h=1920):
 def _prepare_visual_clip(visual_path, duration, scene_index=0, freeze_bw=False):
     """Load, fit, duration-lock, and apply snappy hook punch / B&W freeze / Ken Burns zoom."""
     clip = _load_and_fit_clip(visual_path, duration, 1080, 1920)
-    freeze_dur = min(0.65, duration * 0.35) if freeze_bw else 0.0
+    freeze_dur = min(0.28, duration * 0.14) if freeze_bw else 0.0
     _frozen_cache = {}
 
     def _dynamic_motion_frame(gf, t):

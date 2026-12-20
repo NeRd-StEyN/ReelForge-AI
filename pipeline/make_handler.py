@@ -165,9 +165,11 @@ def _post_payload_to_make(payload: dict) -> bool:
         return False
 
 
-def retry_pending_posts() -> int:
+def retry_pending_posts(max_per_run: int = 1, max_age_hours: int = 72) -> int:
     """
-    Retry all pending posts at the start of a new pipeline run.
+    Safely retry pending posts at the start of a new pipeline run.
+    Caps retries at `max_per_run` to prevent multi-reel backlog dumps and
+    expires stale entries older than `max_age_hours`.
     Returns the number of posts successfully retried and posted.
     """
     all_entries = _load_all_pending()
@@ -177,12 +179,29 @@ def retry_pending_posts() -> int:
         print("[Pending] No pending posts to retry.")
         return 0
 
-    print(f"[Pending] Found {len(pending)} pending post(s) — retrying now...")
+    print(f"[Pending] Found {len(pending)} pending post(s) — retrying up to {max_per_run} this run...")
     retried_ok = 0
+    now = datetime.now()
 
     for entry in all_entries:
         if entry.get("status") != "pending":
             continue
+
+        # Expire stale backlog entries so old failures never flood Instagram later
+        ts_raw = entry.get("timestamp")
+        if ts_raw and max_age_hours > 0:
+            try:
+                age_hours = (now - datetime.fromisoformat(ts_raw)).total_seconds() / 3600.0
+                if age_hours > max_age_hours:
+                    entry["status"] = "expired"
+                    entry["expired_at"] = now.isoformat()
+                    print(f"[Pending] Expired stale pending post ({age_hours:.1f}h old > {max_age_hours}h cap).")
+                    continue
+            except (ValueError, TypeError):
+                pass
+
+        if retried_ok >= max_per_run:
+            break
 
         entry["attempts"] = entry.get("attempts", 1) + 1
         payload = entry.get("payload", {})
@@ -191,11 +210,12 @@ def retry_pending_posts() -> int:
 
         if _post_payload_to_make(payload):
             entry["status"] = "sent"
-            entry["sent_at"] = datetime.now().isoformat()
-            print(f"[Pending] ✅ Retry succeeded — reel posted to Instagram.")
+            entry["sent_at"] = now.isoformat()
+            print(f"[Pending] [OK] Retry succeeded — reel posted to Instagram.")
             retried_ok += 1
         else:
-            print(f"[Pending] ❌ Retry failed again — will try on next run.")
+            print(f"[Pending] [FAIL] Retry failed again — will try on next run.")
+            break  # Webhook appears down; stop looping through remaining backlog
 
     _rewrite_pending_file(all_entries)
     return retried_ok

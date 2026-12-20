@@ -358,32 +358,27 @@ def _postprocess_script_payload(payload):
     return payload
 
 
-# ── Hook framework rotation weighted by real account performance (>10k peak views) ──
+# ── Hook framework rotation weighted by real account performance (Nov–Dec analytics) ──
 _HOOK_FRAMEWORKS = [
-    {
-        "name": "the_curiosity_test",
-        "instruction": "Frame an instant interactive test. Example pattern: 'Ye 5-second psychology test bata dega ki wo tumhe dost samajhti hai ya something more.' First frame must establish high stakes.",
-        "weight": 3.5,  # Top performing framework on this account (11k views)
-    },
     {
         "name": "eye_contact_tension",
         "instruction": "Focus on gaze and tension. Example pattern: 'Jab wo kisi aur se baat karte hue bhi bar-bar tumhari taraf dekhe, toh dimaag mein kya chal raha hota hai? Decoded.'",
-        "weight": 3.5,  # Top performing framework on this account (11k views)
+        "weight": 3.5,  # Top repeatable winner (11k peak, 2.3k Nov 28, 524 Dec 11)
     },
     {
         "name": "micro_body_language",
         "instruction": "Decode a subtle, subconscious physical gesture. Example pattern: 'Jab koi ladki baat karte waqt bar bar eye contact break karke subtle smile kare, uska subconscious ye bol raha hota hai.'",
-        "weight": 2.5,  # High performer (1.1k views)
-    },
-    {
-        "name": "situational_dilemma",
-        "instruction": "Open with an ultra-relatable real-life situation. Example pattern: 'Jab wo ek din 2 minute mein reply kare aur agle din 10 ghante gayab... toh iska matlab samjho.' or 'Ever noticed her mood shift the second you stop texting first?'",
-        "weight": 2.0,
+        "weight": 3.5,  # 10/10 top Nov winners were physical micro-cues or pull-back
     },
     {
         "name": "withdrawal_effect",
-        "instruction": "Focus on emotional boundaries and mystery. Example pattern: 'Jaise hi tum chase karna band karte ho, achanak uska interest kyu badh jata hai? Understand the psychology behind pull-back.'",
-        "weight": 2.0,
+        "instruction": "Focus on emotional boundaries and pull-back. Example pattern: 'Jaise hi tum chase karna band karte ho, achanak uska interest kyu badh jata hai? Understand the psychology behind pull-back.'",
+        "weight": 3.5,  # #1 Nov winner (4,283 views) + #4 (1,939) + #7 (1,706)
+    },
+    {
+        "name": "the_curiosity_test",
+        "instruction": "Frame an instant interactive test. Example pattern: 'Ye 5-second psychology test bata dega ki wo tumhe dost samajhti hai ya something more.' First frame must establish high stakes.",
+        "weight": 2.5,
     },
     {
         "name": "kabhii_nahi",
@@ -398,7 +393,12 @@ _HOOK_FRAMEWORKS = [
     {
         "name": "contrarian_truth",
         "instruction": "Shatter a common belief with psychological reality. Example pattern: 'Har ladka sochta hai ki 24 ghante available rehna care dikhata hai, lekin female psychology kehti hai ye attraction ko destroy karta hai.'",
-        "weight": 1.0,
+        "weight": 1.5,
+    },
+    {
+        "name": "situational_dilemma",
+        "instruction": "Open with an ultra-relatable real-life situation. Example pattern: 'Jab wo ek din 2 minute mein reply kare aur agle din 10 ghante gayab... toh iska matlab samjho.' or 'Ever noticed her mood shift the second you stop texting first?'",
+        "weight": 1.0,  # Dialed down — texting/DM topics averaged 341 vs 582 for eye/body language
     },
 ]
 
@@ -425,8 +425,8 @@ def _pick_format_type(topic):
     last_fmt = recent[-1] if recent else ""
     t_lower = str(topic or "").lower()
     digital_signals = (
-        "text", "reply", "seen", "unread", "message", "dm", "'k'", "story",
-        "online", "chat", "typing", "voice note", "unsend", "meme", "block",
+        "texting", "text ", "whatsapp", "seen zone", "unread", "dm ", "double text",
+        "double-text", "'k' reply", "voice note", "unsend", "left on read",
     )
     quiz_signals = ("test", "quiz", "or ", "vs ", "trap", "friendzone")
     meter_signals = ("drop", "kill", "mistake", "ruin", "score", "red flag", "lose", "scarcity", "available")
@@ -564,23 +564,24 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
     {language_rules}
     {previous_script_context}
 
-    ── RETENTION & ENGAGEMENT BLUEPRINT (20–25 SECONDS TOTAL) ──
-    Total Script Length: 55 to 75 spoken Hindi words across EXACTLY 4 scenes.
+    ── RETENTION & ENGAGEMENT BLUEPRINT (14–19 SECONDS TOTAL — BUILT FOR >100% REWATCH) ──
+    Total Script Length: 42 to 56 spoken Hindi words across EXACTLY 4 crisp, zero-fluff scenes.
+    Shorter, tighter reels beat long explanations for completion rate and replay loops!
 
     Scene Breakdown:
-    - Scene 1 (THE HOOK — 4-5s, 12-15 words):
-      Voiceover MUST start INSTANTLY with a thumb-stopping curiosity gap or real dilemma.
+    - Scene 1 (THE HOOK — 3-4s, 9-12 words):
+      Voiceover MUST start INSTANTLY with a thumb-stopping curiosity gap or binary tension.
       No intro, no fluff, no "Namaste".
       Provide a punchy 3-5 word English/Hinglish `on_screen_text` hook.
 
-    - Scene 2 (TENSION / TEST SETUP — 5-7s, 14-18 words):
-      Deepen the psychological tension or ask the viewer to spot/guess what's really going on.
+    - Scene 2 (TENSION / MICRO-CUE — 4-5s, 11-14 words):
+      Deepen the psychological tension or challenge the viewer to spot/guess the real cue.
 
-    - Scene 3 (THE BRUTAL REVEAL & HIGH-VALUE MOVE — 6-8s, 16-20 words):
-      Deliver the unexpected subconscious truth AND the exact confident shift/response.
+    - Scene 3 (THE BRUTAL REVEAL & SHIFT — 4-6s, 13-17 words):
+      Deliver the unexpected subconscious truth AND the exact high-value shift.
 
-    - Scene 4 (DEBATE COMMENT TRIGGER + SHARE + LOOP — 4-5s, 10-14 words):
-      End with a sharp 50/50 comment question or "Send this to that one friend" trigger AND finish with 2-4 loop words connecting back to Scene 1 (e.g., "...और यही वजह है कि").
+    - Scene 4 (DEBATE COMMENT TRIGGER + SEAMLESS LOOP — 3-4s, 9-13 words):
+      End with a sharp 50/50 comment question or "Send this to a bro" trigger AND finish with 2-4 loop words connecting smoothly back to Scene 1 (e.g., "...और यही वजह है कि").
 
     RULES:
     1. Narration text (`text`) MUST be in fluent, natural Devanagari Hindi. Use conversational, punchy sentence rhythm.
@@ -855,22 +856,23 @@ Specifically avoid overused repeats like "ex story", "eye gaze", or identical "T
 """
 
     _PILLAR_WEIGHTS = {
-        "Texting & Digital Psychology": 3.5,     # Drives WhatsApp/DM simulator shares & saves
-        "Mixed Signals & Attraction Tests": 3.0,  # Drives 3-sec quiz comments & high retention
-        "Body Language & Micro-Signals": 3.0,     # Proven niche anchor (1.6k-11k)
-        "Attraction Physics & Scarcity": 2.5,     # High-value behavioral shifts (4.2k winner)
-        "Contrarian Truths & Human Nature": 2.0,  # Drives Myth vs Reality 50/50 comment debates
-        "Conversation & Emotional Tension": 1.5,  # Keeps content fresh for returning viewers
+        "Body Language & Micro-Signals": 4.0,     # #1 repeatable winner (582 avg, 1.25% like rate; eye/feet/gaze/angle)
+        "Attraction Physics & Scarcity": 3.5,     # Drove #1 (4,283), #4 (1,939), #7 (1,706) pull-back hits
+        "Mixed Signals & Attraction Tests": 2.5,  # Cold-signal reversal hits (2,259 & 1,661)
+        "Contrarian Truths & Human Nature": 1.5,  # Drives Myth vs Reality 50/50 debates
+        "Conversation & Emotional Tension": 1.0,  # Keeps content fresh for returning viewers
+        "Texting & Digital Psychology": 1.0,      # Dialed back from 3.5 (341 avg, 0.72% like rate; 0/5 >=200 Dec 8-14)
     }
     weights = [_PILLAR_WEIGHTS.get(p[0], 1.0) for p in _ALL_PILLARS]
 
     feedback_guidance = ""
     if feedback_summary and feedback_summary.strip():
         feedback_guidance = """
-PROVEN ENGAGEMENT ANGLES TO EMULATE (with fresh scenarios):
-- Digital/Texting Game (e.g. close friends story trap, late-night vs daytime replies, double-text recovery)
-- Behavioral Reversal (e.g. pulling back when over-investing, calm silence under pressure)
-- High-Stakes Binary Dilemma ("Genuine Interest vs Attention Backup", "Respect vs Friendzone")
+PROVEN ENGAGEMENT ANGLES TO EMULATE (10/10 top account hits used these — with fresh scenarios):
+- Real-life physical micro-cues (eye contact breaks, feet direction, body angle, fidgeting, cold gaze, touch hesitation)
+- Behavioral pull-back / scarcity reversal (stop chasing, calm silence, sudden distance triggering curiosity)
+- Cold-signal reversal & high-stakes binary dilemma ("Polite vs Interested", "Pull Back: Chase or Forget?", "Respect vs Friendzone")
+- Keep texting/DM/reply topics rare — focus on in-person human behavior and attraction physics.
 - Strictly AVOID generic motivational speeches or abstract marriage lectures.
 """
 
@@ -906,7 +908,12 @@ Return ONLY a single plain-text statement or question, max 14 words, no quotes, 
             return candidate
         print(f"[TopicEngine] Topic '{candidate}' too similar to recent history — regenerating...")
 
-    # Fresh fallback if LLM repeated itself
+    # Fresh fallback from top-performing pillars if LLM repeated itself
+    fallback_pool = _PILLAR_BODY_LANGUAGE + _PILLAR_ATTRACTION_SCARCITY
+    random.shuffle(fallback_pool)
+    for cand in fallback_pool:
+        if not is_topic_or_title_similar(cand, combined_avoid):
+            return cand
     return seed_angle
 
 

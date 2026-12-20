@@ -75,6 +75,45 @@ def _read_outcomes(limit=30):
     return _read_jsonl(REEL_OUTCOMES_FILE, limit=limit)
 
 
+def _filter_mature_posts(posts, min_age_days=2, burst_zero_threshold=4):
+    """Exclude brand-new (< min_age_days) and zero-view burst-day anomalies.
+
+    Prevents same-day backlog dumps (e.g. 13 reposted reels at 0 views) from
+    poisoning recent averages, bottom-performer prompts, or format weights.
+    """
+    if not posts:
+        return []
+
+    zero_counts_by_date = {}
+    parsed_dates = []
+    for p in posts:
+        d = str(p.get("post_date") or "").strip()
+        if d:
+            try:
+                parsed_dates.append(datetime.strptime(d, "%Y-%m-%d").date())
+            except ValueError:
+                pass
+        if int(p.get("views") or 0) == 0 and d:
+            zero_counts_by_date[d] = zero_counts_by_date.get(d, 0) + 1
+
+    latest_date = max(parsed_dates) if parsed_dates else None
+    mature = []
+    for p in posts:
+        d = str(p.get("post_date") or "").strip()
+        views = int(p.get("views") or 0)
+        if views == 0 and d and zero_counts_by_date.get(d, 0) >= burst_zero_threshold:
+            continue
+        if views == 0 and latest_date and d:
+            try:
+                age_days = (latest_date - datetime.strptime(d, "%Y-%m-%d").date()).days
+                if age_days < min_age_days:
+                    continue
+            except ValueError:
+                pass
+        mature.append(p)
+    return mature
+
+
 def summarize_feedback(limit=30):
     """Build a compact summary of what style/topics are working recently.
 
@@ -127,7 +166,9 @@ def summarize_feedback(limit=30):
                     print(f"[Feedback] Skipping malformed analytics item: {item} ({e})")
                     continue
 
-    posts = list(deduped_posts.values())
+    raw_posts = list(deduped_posts.values())
+    posts = _filter_mature_posts(raw_posts)
+    skipped_count = len(raw_posts) - len(posts)
 
     avg_views = int(sum(p["views"] for p in posts) / len(posts)) if posts else 0
     avg_likes = int(sum(p["likes"] for p in posts) / len(posts)) if posts else 0
@@ -150,7 +191,8 @@ def summarize_feedback(limit=30):
     like_rate_status = "HEALTHY" if avg_like_rate >= 3.0 else ("IMPROVING" if avg_like_rate >= 1.5 else "LOW")
 
     lines = [
-        f"PERFORMANCE DATA ({len(posts)} unique reels tracked):",
+        f"PERFORMANCE DATA ({len(posts)} unique mature reels tracked"
+        + (f", {skipped_count} fresh/burst 0-view skipped):" if skipped_count else "):"),
         f"Overall Average: {avg_views} views, {avg_likes} likes | Last 14 reels avg: {recent_avg} views.",
         f"Like Rate: {avg_like_rate}% avg [{like_rate_status}] | Peak single reel: {peak_views} views",
         f"Scoring: views + (likes × 10). Higher likes = higher quality content.",
@@ -192,15 +234,46 @@ def summarize_feedback(limit=30):
     outcomes = _read_outcomes(limit=limit)
     if outcomes:
         framework_counts = {}
-        series_queue = []  # Parts waiting to be made
+        series_queue = []  # Only Part 2 continuations for strong parents, never Part 3+
+        used_topics_low = load_used_topics(limit=100)
+        recent_titles = load_recent_titles(limit=35)
+        avoid_series = list(used_topics_low) + recent_titles
+        parent_views_by_title = {}
+        for p in posts:
+            title_part = p["caption"].split("  ")[0].strip().lower() if p.get("caption") else ""
+            if title_part:
+                parent_views_by_title[title_part] = max(parent_views_by_title.get(title_part, 0), p["views"])
+        min_parent_views = max(600, recent_avg)
+        seen_series = set()
+
         for item in outcomes:
             framework = (item.get("hook_framework") or "").strip()
             if framework:
                 framework_counts[framework] = framework_counts.get(framework, 0) + 1
-            # Collect series_next_title suggestions that haven't been made yet
             series_next = (item.get("series_next_title") or "").strip()
-            if series_next and "Part " in series_next:
-                series_queue.append(series_next)
+            # Cap auto-sequels strictly at Part 2 (cold viewers scroll past Part 3+)
+            if not series_next or not re.match(r"^part\s*2\s*:", series_next, re.IGNORECASE):
+                continue
+            parent_title = str(item.get("title") or "").strip().lower()
+            parent_views = parent_views_by_title.get(parent_title)
+            if parent_views is None:
+                for k, v in parent_views_by_title.items():
+                    if parent_title and (k.startswith(parent_title[:28]) or parent_title.startswith(k[:28])):
+                        parent_views = v
+                        break
+            # Only queue Part 2 when the parent reel is confirmed strong
+            if parent_views is None or parent_views < min_parent_views:
+                continue
+            sn_low = series_next.lower()
+            core_next = re.sub(r"^part\s*\d+\s*:\s*", "", sn_low).strip()
+            repeats_parent = bool(
+                parent_title and len(parent_title) >= 10
+                and (core_next == parent_title or core_next.startswith(parent_title))
+            )
+            if sn_low in seen_series or repeats_parent or is_topic_or_title_similar(series_next, avoid_series):
+                continue
+            seen_series.add(sn_low)
+            series_queue.append(series_next)
 
         if framework_counts:
             ranked = sorted(framework_counts.items(), key=lambda pair: pair[1], reverse=True)[:3]
@@ -383,9 +456,10 @@ def compute_format_performance(limit=100):
     if not outcomes or not history or not isinstance(history[-1].get("analytics"), list):
         return {}
 
-    # Build lookup from normalized title prefix -> analytics metrics
+    # Build lookup from normalized title prefix -> analytics metrics (excluding burst/fresh 0-view anomalies)
+    mature_analytics = _filter_mature_posts(history[-1]["analytics"])
     by_title = {}
-    for item in history[-1]["analytics"]:
+    for item in mature_analytics:
         snippet = str(item.get("topic_snippet") or "").strip()
         title_part = snippet.split("  ")[0].strip().lower()
         if not title_part:

@@ -96,7 +96,12 @@ Return a STRICT JSON object with EXACTLY these 5 fields (no markdown fences, pur
         handle_cta = _clean_field(data.get("handle_cta", "Follow @itsun.known6969 for daily psychology decoded 🔑"))
 
         if _is_stale_hook(hook_line, topic, title):
-            hook_line = f"{title} — Sach Ya Sirf Game? 👀"
+            hook_line = random.choice([
+                f"{title} — Most Guys Read This Wrong 👀",
+                f"{title}: Subtle Sign Ya Sirf Coincidence? 🎯",
+                f"Nobody Notices This: {title} 🧠",
+                f"{title} — Real Interest Ya Just Polite? 🤔",
+            ])
 
         if hook_line and core_insight and engagement:
             if len(hook_line) > 90:
@@ -117,7 +122,7 @@ Title: "{title}"
 Topic: "{topic}"
 Line 1: Hook under 80 chars
 Line 2: Psychological insight
-Line 3: Fast voting question ending with 👇 (e.g. "Aapka kya answer hai? 1 = Haan, 2 = Nahi 👇")
+Line 3: Sharp debate question ending with 👇 (e.g. "Overthinking hai ya real signal? Apna experience batao 👇")
 Line 4: Save CTA 📌
 Line 5: Follow @itsun.known6969 for daily relationship psychology secrets 🔑
 Return ONLY the 5 lines. No headings, no numbers, no meta explanations.
@@ -145,9 +150,9 @@ Generate Instagram hashtags for a Reel about: "{topic}"
 The content is in Hindi/Hinglish targeting young Indian men (18-30) interested in psychology, attraction, and relationships.
 
 Rules:
-- Return EXACTLY 15 hashtags — no more, no less. Research shows 12-15 targeted tags outperform 28-30 for reach on small accounts.
-- Mix: 5 niche hashtags (10k-100k posts), 5 medium (100k-1M posts), 5 broad (1M-10M posts)
-- Include 2-3 Hindi hashtags only (e.g., #लड़कियां, #दिलकीबात, #रिश्ते, #आकर्षण, #मनोविज्ञान)
+- Return EXACTLY 8 laser-targeted hashtags — no more, no less. Instagram Reels reach favors 5-8 sharp niche tags over broad hashtag dumps.
+- Mix: 3 niche hashtags (10k-100k posts), 3 medium (100k-1M posts), 2 broad psychology/dating tags (1M-5M posts)
+- Include 1-2 Hindi hashtags only (e.g., #लड़कियां, #आकर्षण, #मनोविज्ञान, #रिश्ते)
 - ALL hashtags must be directly relevant to this specific topic — no generic lifestyle tags
 - DO NOT use: #Viral, #ExplorePage, #ForYou, #Trending, #FYP — useless for small accounts
 - DO NOT use: #Reels, #Instagram, #Love — too broad
@@ -178,16 +183,14 @@ Return ONLY the hashtags, nothing else.
     hashtags = [tag for tag in hashtags if tag.lower() not in _BLOCKED_HASHTAGS]
 
     # Ensure we have a reasonable number
-    if len(hashtags) < 5:
+    if len(hashtags) < 4:
         hashtags = [
             "#GirlPsychology", "#AttractionPsychology", "#BodyLanguageTips",
-            "#DatingAdviceIndia", "#MaleSelfImprovement", "#RelationshipDecoding",
-            "#HumanBehavior", "#ConfidenceTips", "#IndianDatingAdvice",
-            "#PsychologyFacts", "#MentalStrength",
-            "#लड़कियां", "#आकर्षण", "#मनोविज्ञान", "#दिलकीबात",
+            "#DatingAdviceIndia", "#RelationshipDecoding", "#HumanBehavior",
+            "#आकर्षण", "#मनोविज्ञान",
         ]
 
-    return hashtags[:15]  # Cap at 15 hashtags — quality over quantity
+    return hashtags[:8]  # Cap at 8 sharp niche hashtags
 
 
 def _generate_first_comment(topic, script_data):
@@ -269,6 +272,10 @@ def _generate_series_title(topic, script_data):
             current_part = int(match.group(1))
         except ValueError:
             pass
+
+    # Cap auto-series strictly at Part 2 (cold viewers scroll past Part 3+ titles)
+    if current_part >= 2:
+        return ""
             
     next_part = current_part + 1
     prefix = f"Part {next_part}"
@@ -359,10 +366,8 @@ def generate_seo_metadata(topic, script_data):
         print(f"AI hashtag generation failed, using fallback: {e}")
         hashtags = [
             "#GirlPsychology", "#AttractionPsychology", "#BodyLanguageTips",
-            "#DatingAdviceIndia", "#MaleSelfImprovement", "#RelationshipDecoding",
-            "#HumanBehavior", "#ConfidenceTips", "#IndianDatingAdvice",
-            "#PsychologyFacts", "#MentalStrength",
-            "#लड़कियां", "#आकर्षण", "#मनोविज्ञान", "#दिलकीबात",
+            "#DatingAdviceIndia", "#RelationshipDecoding", "#HumanBehavior",
+            "#आकर्षण", "#मनोविज्ञान",
         ]
 
     # Generate first-comment seed for immediate social proof after posting
@@ -371,12 +376,17 @@ def generate_seo_metadata(topic, script_data):
         print(f"[SEO] First comment seeded: {first_comment[:60]}...")
     except Exception as e:
         print(f"[SEO] First comment generation failed: {e}")
-        first_comment = "Kya tumhare saath bhi aisa hua hai? 1 = haan, 2 = nahi 👇"
+        first_comment = random.choice([
+            "Body language kabhi jhooth nahi bolti — agree ya disagree? 👇",
+            "Overthinking hai ya real psychology signal? Apna experience batao 👇",
+            "Chase band karne se interest badhta hai ya khatam hota hai? Sach batao 👇",
+        ])
 
-    # Generate Part 2 title for series continuation tracking
+    # Generate Part 2 title for strong-performing series continuation tracking (Part 3+ disabled)
     try:
         series_next_title = _generate_series_title(topic, script_data)
-        print(f"[SEO] Series Part 2 queued: {series_next_title}")
+        if series_next_title:
+            print(f"[SEO] Series Part 2 candidate queued: {series_next_title}")
     except Exception as e:
         print(f"[SEO] Series title generation failed: {e}")
         series_next_title = ""

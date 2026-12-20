@@ -1,5 +1,6 @@
 import argparse
 import os
+import random
 import time
 from datetime import datetime
 
@@ -12,6 +13,8 @@ from pipeline.feedback_loop import (
     summarize_feedback,
     get_optimal_posting_times,
     load_used_topics,
+    load_recent_titles,
+    is_topic_or_title_similar,
     save_used_topic,
 )
 from pipeline.make_handler import retry_pending_posts, check_make_webhook_health, fetch_analytics_from_make
@@ -22,10 +25,13 @@ from pipeline.script_gen import generate_topic_from_domain
 # ── Niche guard: keywords that MUST appear in topics for this account ──
 _NICHE_KEYWORDS = [
     "attract", "girl", "ladki", "psychology", "signal", "eye contact",
-    "mixed signal", "texting", "body language", "friendzone", "relationship",
+    "mixed signal", "texting", "text", "body language", "friendzone", "relationship",
     "behavior", "chase", "interest", "test", "decode", "hide", "feelings",
     "emotion", "dating", "conversation", "silence", "pull", "mirror",
     "reply", "message", "baat", "pyar", "dost", "ignore", "like", "zone",
+    "gaze", "glance", "touch", "tension", "boundar", "distance", "availab",
+    "scarcity", "respect", "attention", "ghost", "flirt", "smile", "feet",
+    "stare", "pupil", "voice", "cancel", "unread", "seen", "dm", "story",
 ]
 _OFF_NICHE_SIGNALS = [
     "mountain", "himalay", "diwali", "deepawali", "monsoon", "barsaat",
@@ -278,21 +284,32 @@ def create_and_post_one_reel():
             used_topics = load_used_topics(limit=100)
             print(f"[Dedup] {len(used_topics)} topics in history — will avoid repeats.")
 
-            # Series continuation: if feedback has a queued Part X, prioritize it
+            # Series continuation: only allow unused Part 2 candidates (never Part 3+ spam)
             series_topic = None
+            avoid_pool = list(used_topics) + load_recent_titles(limit=35)
             if feedback_summary and "SERIES CONTINUATION QUEUE" in feedback_summary:
                 import re
+                in_series_section = False
                 for line in feedback_summary.splitlines():
                     clean_line = line.strip()
-                    # Matches "– Part [number]:" format
-                    if re.match(r'^-\s*[Pp]art\s*\d+\s*:', clean_line):
-                        series_topic = clean_line.lstrip("- ").strip()
-                        print(f"[Series] Auto-continuing series: {series_topic}")
-                        break
+                    if "SERIES CONTINUATION QUEUE" in clean_line:
+                        in_series_section = True
+                        continue
+                    if not in_series_section:
+                        continue
+                    if not clean_line.startswith("-"):
+                        if clean_line:
+                            break
+                        continue
+                    if re.match(r'^-\s*[Pp]art\s*2\s*:', clean_line):
+                        candidate_series = clean_line.lstrip("- ").strip()
+                        if not is_topic_or_title_similar(candidate_series, avoid_pool):
+                            series_topic = candidate_series
+                            print(f"[Series] Auto-continuing strong Part 2: {series_topic}")
+                            break
 
             # Generate topic informed by real feedback + dedup
-            # Use series continuation topic if available, otherwise generate fresh
-            if series_topic and series_topic.lower() not in (t.lower() for t in used_topics):
+            if series_topic:
                 topic = series_topic
                 print(f"[Series] Using continuation topic: {topic}")
             else:
@@ -318,8 +335,25 @@ def create_and_post_one_reel():
                 )
                 print(f"[NicheGuard] New topic: {topic}")
             if not _is_on_niche(topic):
-                print(f"[NicheGuard] Could not get on-niche topic after {MAX_NICHE_RETRIES} tries. Using safe fallback.")
-                topic = "why girls always test the guy they like before trusting him"
+                fallback_topics = [
+                    "what it means when she breaks eye contact and looks down vs sideways",
+                    "why pulling back slightly makes her start chasing your attention",
+                    "how her feet direction and body angle reveal hidden attraction",
+                    "why going calm and silent after a cold signal reverses the dynamic",
+                    "the difference between polite laughter and genuine attraction body language",
+                    "what sudden nervousness and fidgeting around you actually signals",
+                    "why matching her exact investment level creates instant attraction tension",
+                    "micro-glances and eye contact in a crowded room when she thinks you are not looking",
+                    "why setting one calm boundary flips friendzone energy into respect",
+                    "how prolonged eye contact during group talk reveals her real focus",
+                ]
+                random.shuffle(fallback_topics)
+                picked_fallback = next(
+                    (ft for ft in fallback_topics if not is_topic_or_title_similar(ft, avoid_pool)),
+                    fallback_topics[0],
+                )
+                print(f"[NicheGuard] Could not get on-niche topic after {MAX_NICHE_RETRIES} tries. Using rotated fallback: '{picked_fallback}'")
+                topic = picked_fallback
 
             # Fix 4: Pick rotating TTS voice
             voice = _pick_next_voice()
