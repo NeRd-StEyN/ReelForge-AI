@@ -46,49 +46,21 @@ def _draw_text_with_shadow(draw, xy, text, font, fill=(255, 255, 255), shadow=(0
 # ── Format 1: WhatsApp / IG DM Dark-Mode Chat Simulator ──────────────────────
 
 def _render_chat_card(messages, visible_count, verdict_tag="", size=(1080, 1920)):
-    """Render a dark-mode WhatsApp/DM card showing up to `visible_count` bubbles."""
+    """Render a compact, dynamic-height dark-mode DM card leaving lower faces visible."""
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    card_x1, card_y1 = 90, 270
-    card_x2, card_y2 = 990, 960
-    # Semi-transparent dark slate card
-    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 34, (15, 22, 30, 232))
-    # Subtle outer accent rim
-    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=34, outline=(0, 220, 255, 110), width=3)
+    card_x1, card_y1 = 90, 165
+    card_x2 = 990
+    header_h = 74
 
-    # Chat header bar
-    header_h = 98
-    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y1 + header_h), 34, (24, 34, 46, 245))
-    # Flatten bottom edge of header bar
-    draw.rectangle([card_x1, card_y1 + header_h - 24, card_x2, card_y1 + header_h], fill=(24, 34, 46, 245))
-    draw.line([(card_x1, card_y1 + header_h), (card_x2, card_y1 + header_h)], fill=(45, 60, 78, 255), width=2)
-
-    # Avatar circle + contact title
-    av_x, av_y = card_x1 + 32, card_y1 + 20
-    draw.ellipse([av_x, av_y, av_x + 58, av_y + 58], fill=(0, 190, 220, 255))
-    av_font = _load_caption_font(30)
-    _draw_text_with_shadow(draw, (av_x + 17, av_y + 11), "S", av_font, (10, 18, 26))
-
-    name_font = _load_caption_font(34)
-    sub_font = _load_caption_font(24)
-    _draw_text_with_shadow(draw, (av_x + 76, card_y1 + 18), "Her Chat", name_font, (255, 255, 255))
-    status_txt = "typing..." if visible_count == 1 else "Seen 11:42 PM"
-    status_color = (0, 230, 140) if visible_count == 1 else (160, 180, 200)
-    draw.text((av_x + 76, card_y1 + 57), status_txt, font=sub_font, fill=status_color)
-
-    # Top-right tag pill
-    badge_font = _load_caption_font(24)
-    badge_text = "DM DECODED"
-    bw = draw.textlength(badge_text, font=badge_font)
-    _draw_rounded_rect(draw, (card_x2 - bw - 56, card_y1 + 27, card_x2 - 28, card_y1 + 71), 16, (0, 220, 255, 45))
-    draw.text((card_x2 - bw - 42, card_y1 + 35), badge_text, font=badge_font, fill=(0, 220, 255))
-
-    # Render visible messages
-    msg_font = _load_caption_font(34)
-    tag_font = _load_caption_font(22)
-    cur_y = card_y1 + header_h + 28
+    # Pre-layout bubbles so the card height fits actual content instead of blocking mid-screen
+    msg_font = _load_caption_font(32)
+    tag_font = _load_caption_font(20)
     max_bubble_w = 640
+    line_h = 38
+    layout_rows = []
+    cur_y = card_y1 + header_h + 18
 
     for msg in messages[:visible_count]:
         sender = str(msg.get("sender", "her")).lower()
@@ -96,65 +68,90 @@ def _render_chat_card(messages, visible_count, verdict_tag="", size=(1080, 1920)
         label = str(msg.get("label", "")).strip()
         if not text:
             continue
-
-        lines = _wrap_text(draw, text, msg_font, max_bubble_w - 48)[:3]
+        lines = _wrap_text(draw, text, msg_font, max_bubble_w - 44)[:2]
         if not lines:
             continue
-        line_h = 42
         text_w = max(draw.textlength(ln, font=msg_font) for ln in lines)
-        bubble_w = max(180, min(max_bubble_w, int(text_w) + 52))
-        bubble_h = len(lines) * line_h + 32
+        bubble_w = max(180, min(max_bubble_w, int(text_w) + 46))
+        bubble_h = len(lines) * line_h + 24
+        label_y = None
+        if label:
+            label_y = cur_y
+            cur_y += 24
+        box_y = cur_y
+        cur_y += bubble_h + 14
+        layout_rows.append((sender, label, label_y, lines, bubble_w, bubble_h, box_y))
 
+    show_verdict = bool(verdict_tag and visible_count >= len(messages))
+    card_y2 = min(760, cur_y + (76 if show_verdict else 14))
+
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 28, (15, 22, 30, 205))
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=28, outline=(0, 220, 255, 115), width=3)
+
+    # Chat header bar
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y1 + header_h), 28, (24, 34, 46, 225))
+    draw.rectangle([card_x1, card_y1 + header_h - 20, card_x2, card_y1 + header_h], fill=(24, 34, 46, 225))
+    draw.line([(card_x1, card_y1 + header_h), (card_x2, card_y1 + header_h)], fill=(45, 60, 78, 255), width=2)
+
+    av_x, av_y = card_x1 + 26, card_y1 + 14
+    draw.ellipse([av_x, av_y, av_x + 46, av_y + 46], fill=(0, 190, 220, 255))
+    av_font = _load_caption_font(26)
+    _draw_text_with_shadow(draw, (av_x + 14, av_y + 8), "S", av_font, (10, 18, 26))
+
+    name_font = _load_caption_font(30)
+    sub_font = _load_caption_font(21)
+    _draw_text_with_shadow(draw, (av_x + 62, card_y1 + 11), "Her Chat", name_font, (255, 255, 255))
+    status_txt = "typing..." if visible_count == 1 else "Seen 11:42 PM"
+    status_color = (0, 230, 140) if visible_count == 1 else (160, 180, 200)
+    draw.text((av_x + 62, card_y1 + 43), status_txt, font=sub_font, fill=status_color)
+
+    badge_font = _load_caption_font(22)
+    badge_text = "DM DECODED"
+    bw = draw.textlength(badge_text, font=badge_font)
+    _draw_rounded_rect(draw, (card_x2 - bw - 52, card_y1 + 18, card_x2 - 24, card_y1 + 56), 14, (0, 220, 255, 45))
+    draw.text((card_x2 - bw - 38, card_y1 + 25), badge_text, font=badge_font, fill=(0, 220, 255))
+
+    for sender, label, label_y, lines, bubble_w, bubble_h, box_y in layout_rows:
         if sender == "her":
-            bx1 = card_x1 + 30
+            bx1 = card_x1 + 26
             bx2 = bx1 + bubble_w
-            bg = (38, 49, 62, 255)
+            bg = (38, 49, 62, 235)
             border = (70, 88, 108, 255)
             tag_col = (180, 200, 220)
         elif sender == "bad_you":
-            bx2 = card_x2 - 30
+            bx2 = card_x2 - 26
             bx1 = bx2 - bubble_w
-            bg = (74, 24, 30, 255)
+            bg = (74, 24, 30, 235)
             border = (255, 82, 82, 255)
             tag_col = (255, 110, 110)
-        else:  # good_you / high_value
-            bx2 = card_x2 - 30
+        else:
+            bx2 = card_x2 - 26
             bx1 = bx2 - bubble_w
-            bg = (12, 68, 56, 255)
+            bg = (12, 68, 56, 235)
             border = (0, 235, 140, 255)
             tag_col = (0, 245, 155)
 
-        if label:
+        if label and label_y is not None:
             lbl_txt = _strip_unsupported_chars(label).upper()
-            if sender == "her":
-                lx = bx1 + 8
-            else:
-                lbl_w = draw.textlength(lbl_txt, font=tag_font)
-                lx = max(card_x1 + 30, bx2 - lbl_w - 6)
-            draw.text((lx, cur_y), lbl_txt, font=tag_font, fill=tag_col)
-            cur_y += 28
+            lx = bx1 + 8 if sender == "her" else max(card_x1 + 26, bx2 - draw.textlength(lbl_txt, font=tag_font) - 6)
+            draw.text((lx, label_y), lbl_txt, font=tag_font, fill=tag_col)
 
-        _draw_rounded_rect(draw, (bx1, cur_y, bx2, cur_y + bubble_h), 24, bg)
-        draw.rounded_rectangle([bx1, cur_y, bx2, cur_y + bubble_h], radius=24, outline=border, width=2)
+        _draw_rounded_rect(draw, (bx1, box_y, bx2, box_y + bubble_h), 20, bg)
+        draw.rounded_rectangle([bx1, box_y, bx2, box_y + bubble_h], radius=20, outline=border, width=2)
 
-        ty = cur_y + 14
+        ty = box_y + 11
         for ln in lines:
-            _draw_text_with_shadow(draw, (bx1 + 24, ty), ln, msg_font, (255, 255, 255))
+            _draw_text_with_shadow(draw, (bx1 + 22, ty), ln, msg_font, (255, 255, 255))
             ty += line_h
 
-        cur_y += bubble_h + 20
-        if cur_y > card_y2 - 80:
-            break
-
-    # Footer verdict banner when final bubble is shown
-    if verdict_tag and visible_count >= len(messages):
-        v_font = _load_caption_font(30)
+    if show_verdict:
+        v_font = _load_caption_font(28)
         v_txt = _strip_unsupported_chars(verdict_tag)
         vw = draw.textlength(v_txt, font=v_font)
-        vx1 = (size[0] - vw) / 2 - 28
-        vx2 = (size[0] + vw) / 2 + 28
-        _draw_rounded_rect(draw, (vx1, card_y2 - 74, vx2, card_y2 - 18), 18, (0, 220, 255, 230))
-        draw.text(((size[0] - vw) / 2, card_y2 - 64), v_txt, font=v_font, fill=(10, 16, 24))
+        vx1 = (size[0] - vw) / 2 - 26
+        vx2 = (size[0] + vw) / 2 + 26
+        _draw_rounded_rect(draw, (vx1, card_y2 - 64, vx2, card_y2 - 14), 16, (0, 220, 255, 230))
+        draw.text(((size[0] - vw) / 2, card_y2 - 55), v_txt, font=v_font, fill=(10, 16, 24))
 
     return img
 
@@ -197,93 +194,94 @@ def _build_chat_overlays(script_data, scene_starts, scene_durations, total_durat
 # ── Format 2: 3-Second Interactive Psychology Quiz ────────────────────────────
 
 def _render_quiz_card(question, opt_a, opt_b, countdown_val=None, revealed_answer=None, size=(1080, 1920)):
-    """Render an interactive A vs B test card with optional countdown or answer reveal."""
+    """Render split top-question pill + bottom A/B/timer card so faces in y=275..845 stay 100% open."""
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    card_x1, card_y1 = 80, 275
-    card_x2, card_y2 = 1000, 940
-    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 32, (14, 18, 28, 226))
-    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=32, outline=(0, 220, 255, 130), width=3)
+    # Top header pill: badge + question (y=160..280)
+    hx1, hy1, hx2 = 75, 160, 1005
+    q_font = _load_caption_font(34)
+    q_lines = _wrap_text(draw, question, q_font, 860)[:2]
+    hy2 = hy1 + 64 + len(q_lines) * 40
+    _draw_rounded_rect(draw, (hx1, hy1, hx2, hy2), 24, (14, 18, 28, 205))
+    draw.rounded_rectangle([hx1, hy1, hx2, hy2], radius=24, outline=(0, 220, 255, 140), width=2)
 
-    # Top label pill
-    tag_font = _load_caption_font(28)
+    tag_font = _load_caption_font(22)
     tag_txt = "3-SECOND PSYCHOLOGY TEST" if revealed_answer is None else "VERDICT REVEALED"
     tag_bg = (255, 184, 0) if revealed_answer is None else (0, 235, 140)
     tw = draw.textlength(tag_txt, font=tag_font)
-    _draw_rounded_rect(draw, ((size[0] - tw) / 2 - 26, card_y1 + 24, (size[0] + tw) / 2 + 26, card_y1 + 74), 16, tag_bg)
-    draw.text(((size[0] - tw) / 2, card_y1 + 33), tag_txt, font=tag_font, fill=(10, 14, 22))
+    _draw_rounded_rect(draw, ((size[0] - tw) / 2 - 20, hy1 + 12, (size[0] + tw) / 2 + 20, hy1 + 44), 12, tag_bg)
+    draw.text(((size[0] - tw) / 2, hy1 + 17), tag_txt, font=tag_font, fill=(10, 14, 22))
 
-    # Question headline
-    q_font = _load_caption_font(42)
-    q_lines = _wrap_text(draw, question, q_font, 820)[:2]
-    qy = card_y1 + 98
+    qy = hy1 + 52
     for ln in q_lines:
         lw = draw.textlength(ln, font=q_font)
         _draw_text_with_shadow(draw, ((size[0] - lw) / 2, qy), ln, q_font, (255, 255, 255))
-        qy += 52
+        qy += 40
 
-    # Option A and Option B boxes
-    opt_font = _load_caption_font(36)
-    badge_font = _load_caption_font(34)
+    # Bottom options & countdown card (y=880..1165 — clears CTA up to 864 and subtitles at 1200+)
+    card_x1, card_y1 = 80, 880
+    card_x2, card_y2 = 1000, 1165
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 26, (14, 18, 28, 205))
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=26, outline=(0, 220, 255, 140), width=3)
+
+    opt_font = _load_caption_font(30)
+    badge_font = _load_caption_font(28)
 
     def _draw_option(letter, opt_text, box_y1):
-        box_y2 = box_y1 + 140
+        box_y2 = box_y1 + 88
         is_winner = (revealed_answer == letter)
         is_loser = (revealed_answer is not None and revealed_answer != letter)
 
         if is_winner:
-            fill = (12, 82, 54, 245)
+            fill = (12, 82, 54, 235)
             outline = (0, 240, 140, 255)
             badge_fill = (0, 240, 140, 255)
             badge_txt_col = (10, 18, 22)
         elif is_loser:
-            fill = (55, 22, 26, 210)
+            fill = (55, 22, 26, 200)
             outline = (220, 70, 70, 200)
             badge_fill = (220, 70, 70, 255)
             badge_txt_col = (255, 255, 255)
         else:
-            fill = (28, 36, 52, 235)
+            fill = (28, 36, 52, 225)
             outline = (90, 120, 160, 220)
             badge_fill = (0, 220, 255, 255)
             badge_txt_col = (10, 18, 22)
 
-        _draw_rounded_rect(draw, (card_x1 + 42, box_y1, card_x2 - 42, box_y2), 24, fill)
-        draw.rounded_rectangle([card_x1 + 42, box_y1, card_x2 - 42, box_y2], radius=24, outline=outline, width=3)
+        _draw_rounded_rect(draw, (card_x1 + 30, box_y1, card_x2 - 30, box_y2), 18, fill)
+        draw.rounded_rectangle([card_x1 + 30, box_y1, card_x2 - 30, box_y2], radius=18, outline=outline, width=2)
 
-        # Letter circle
-        cx1, cy1 = card_x1 + 68, box_y1 + 36
-        _draw_rounded_rect(draw, (cx1, cy1, cx1 + 68, cy1 + 68), 18, badge_fill)
+        cx1, cy1 = card_x1 + 48, box_y1 + 19
+        _draw_rounded_rect(draw, (cx1, cy1, cx1 + 50, cy1 + 50), 12, badge_fill)
         lw = draw.textlength(letter, font=badge_font)
-        draw.text((cx1 + (68 - lw) / 2, cy1 + 14), letter, font=badge_font, fill=badge_txt_col)
+        draw.text((cx1 + (50 - lw) / 2, cy1 + 9), letter, font=badge_font, fill=badge_txt_col)
 
-        # Option text
-        o_lines = _wrap_text(draw, opt_text, opt_font, 670)[:2]
-        oy = box_y1 + (46 if len(o_lines) == 1 else 26)
+        o_lines = _wrap_text(draw, opt_text, opt_font, 710)[:2]
+        oy = box_y1 + (26 if len(o_lines) == 1 else 10)
         for oln in o_lines:
-            _draw_text_with_shadow(draw, (cx1 + 92, oy), oln, opt_font, (255, 255, 255))
-            oy += 44
+            _draw_text_with_shadow(draw, (cx1 + 70, oy), oln, opt_font, (255, 255, 255))
+            oy += 34
 
-    _draw_option("A", opt_a, card_y1 + 225)
-    _draw_option("B", opt_b, card_y1 + 385)
+    _draw_option("A", opt_a, card_y1 + 18)
+    _draw_option("B", opt_b, card_y1 + 116)
 
-    # Countdown bar or Reveal CTA footer
-    footer_y = card_y1 + 555
+    footer_y = card_y1 + 214
     if countdown_val is not None and revealed_answer is None:
-        bar_x1, bar_x2 = card_x1 + 48, card_x2 - 48
+        bar_x1, bar_x2 = card_x1 + 36, card_x2 - 36
         bar_w = bar_x2 - bar_x1
         frac = max(0.15, countdown_val / 3.0)
-        _draw_rounded_rect(draw, (bar_x1, footer_y + 18, bar_x2, footer_y + 42), 12, (40, 48, 64, 255))
-        _draw_rounded_rect(draw, (bar_x1, footer_y + 18, bar_x1 + int(bar_w * frac), footer_y + 42), 12, (255, 190, 0, 255))
-        cd_font = _load_caption_font(34)
+        _draw_rounded_rect(draw, (bar_x1, footer_y + 4, bar_x2, footer_y + 22), 9, (40, 48, 64, 255))
+        _draw_rounded_rect(draw, (bar_x1, footer_y + 4, bar_x1 + int(bar_w * frac), footer_y + 22), 9, (255, 190, 0, 255))
+        cd_font = _load_caption_font(26)
         cd_txt = f"GUESS NOW: {countdown_val}..."
         cw = draw.textlength(cd_txt, font=cd_font)
-        _draw_text_with_shadow(draw, ((size[0] - cw) / 2, footer_y + 54), cd_txt, cd_font, (255, 210, 60))
+        _draw_text_with_shadow(draw, ((size[0] - cw) / 2, footer_y + 30), cd_txt, cd_font, (255, 210, 60))
     elif revealed_answer is not None:
-        cta_font = _load_caption_font(32)
+        cta_font = _load_caption_font(26)
         cta_txt = f"Answer is {revealed_answer}! Did you guess right? Comment A or B"
         cw = draw.textlength(cta_txt, font=cta_font)
-        _draw_text_with_shadow(draw, ((size[0] - cw) / 2, footer_y + 34), cta_txt, cta_font, (0, 240, 140))
+        _draw_text_with_shadow(draw, ((size[0] - cw) / 2, footer_y + 18), cta_txt, cta_font, (0, 240, 140))
 
     return img
 
@@ -327,42 +325,43 @@ def _build_quiz_overlays(script_data, scene_starts, scene_durations, total_durat
 # ── Format 3: Myth vs Brutal Reality Split Card ──────────────────────────────
 
 def _render_split_card(myth_text, reality_text, reveal_reality=False, size=(1080, 1920)):
+    """Render compact framing strips at top (y=165..325) & bottom (y=920..1125) so faces stay unobstructed."""
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    x1, x2 = 90, 990
-    # Top Card: Myth (Red)
-    m_y1, m_y2 = 280, 575
-    _draw_rounded_rect(draw, (x1, m_y1, x2, m_y2), 28, (54, 18, 22, 232))
-    draw.rounded_rectangle([x1, m_y1, x2, m_y2], radius=28, outline=(255, 85, 85, 255), width=3)
+    x1, x2 = 85, 995
+    lbl_font = _load_caption_font(25)
+    body_font = _load_caption_font(36)
 
-    lbl_font = _load_caption_font(28)
-    body_font = _load_caption_font(40)
-    draw.text((x1 + 36, m_y1 + 24), "WHAT MOST GUYS THINK", font=lbl_font, fill=(255, 115, 115))
-    m_lines = _wrap_text(draw, myth_text, body_font, 820)[:3]
-    my = m_y1 + 80
+    # Top Strip: Myth (Red)
+    m_y1, m_y2 = 165, 325
+    _draw_rounded_rect(draw, (x1, m_y1, x2, m_y2), 24, (54, 18, 22, 205))
+    draw.rounded_rectangle([x1, m_y1, x2, m_y2], radius=24, outline=(255, 85, 85, 245), width=3)
+    draw.text((x1 + 30, m_y1 + 18), "WHAT MOST GUYS THINK", font=lbl_font, fill=(255, 115, 115))
+    m_lines = _wrap_text(draw, myth_text, body_font, 840)[:2]
+    my = m_y1 + 58
     for ln in m_lines:
-        _draw_text_with_shadow(draw, (x1 + 36, my), ln, body_font, (255, 255, 255))
-        my += 52
+        _draw_text_with_shadow(draw, (x1 + 30, my), ln, body_font, (255, 255, 255))
+        my += 44
 
-    # Bottom Card: Reality (Cyan / Emerald)
-    r_y1, r_y2 = 605, 920
+    # Bottom Strip: Reality (Cyan, positioned cleanly below face center and above subtitles)
+    r_y1, r_y2 = 930, 1120
     if reveal_reality:
-        _draw_rounded_rect(draw, (x1, r_y1, x2, r_y2), 28, (12, 46, 56, 240))
-        draw.rounded_rectangle([x1, r_y1, x2, r_y2], radius=28, outline=(0, 230, 255, 255), width=3)
-        draw.text((x1 + 36, r_y1 + 24), "PSYCHOLOGICAL REALITY", font=lbl_font, fill=(0, 235, 255))
-        r_lines = _wrap_text(draw, reality_text, body_font, 820)[:3]
-        ry = r_y1 + 80
+        _draw_rounded_rect(draw, (x1, r_y1, x2, r_y2), 24, (12, 46, 56, 220))
+        draw.rounded_rectangle([x1, r_y1, x2, r_y2], radius=24, outline=(0, 230, 255, 255), width=3)
+        draw.text((x1 + 30, r_y1 + 18), "PSYCHOLOGICAL REALITY", font=lbl_font, fill=(0, 235, 255))
+        r_lines = _wrap_text(draw, reality_text, body_font, 840)[:2]
+        ry = r_y1 + 58
         for ln in r_lines:
-            _draw_text_with_shadow(draw, (x1 + 36, ry), ln, body_font, (255, 255, 255))
-            ry += 52
+            _draw_text_with_shadow(draw, (x1 + 30, ry), ln, body_font, (255, 255, 255))
+            ry += 44
     else:
-        _draw_rounded_rect(draw, (x1, r_y1, x2, r_y2), 28, (20, 24, 34, 210))
-        draw.rounded_rectangle([x1, r_y1, x2, r_y2], radius=28, outline=(120, 140, 170, 160), width=2)
-        lock_font = _load_caption_font(38)
+        _draw_rounded_rect(draw, (x1, r_y1, x2, r_y2), 24, (20, 24, 34, 185))
+        draw.rounded_rectangle([x1, r_y1, x2, r_y2], radius=24, outline=(120, 140, 170, 160), width=2)
+        lock_font = _load_caption_font(34)
         lock_txt = "DECODING REALITY..."
         lw = draw.textlength(lock_txt, font=lock_font)
-        draw.text(((size[0] - lw) / 2, (r_y1 + r_y2) / 2 - 22), lock_txt, font=lock_font, fill=(0, 220, 255))
+        draw.text(((size[0] - lw) / 2, (r_y1 + r_y2) / 2 - 19), lock_txt, font=lock_font, fill=(0, 220, 255))
 
     return img
 
@@ -388,49 +387,30 @@ def _build_split_overlays(script_data, scene_starts, scene_durations, total_dura
 
 # ── Format 4: Tactical Body-Language Scanner HUD ──────────────────────────────
 
-def _render_hud_frame(badge_top, badge_bottom=None, show_reticle=True, size=(1080, 1920)):
+def _render_hud_frame(badge_top, badge_bottom=None, show_reticle=False, size=(1080, 1920)):
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Top signal tag pill below series banner
+    # Top signal tag pill — positioned cleanly below banner (only emitted after Scene 1 hook ends)
     if badge_top:
-        f_top = _load_caption_font(30)
+        f_top = _load_caption_font(28)
         txt = _strip_unsupported_chars(badge_top).upper()
         tw = draw.textlength(txt, font=f_top)
-        px1 = (size[0] - tw) / 2 - 28
-        px2 = (size[0] + tw) / 2 + 28
-        _draw_rounded_rect(draw, (px1, 235, px2, 290), 14, (10, 18, 28, 200))
-        draw.rounded_rectangle([px1, 235, px2, 290], radius=14, outline=(0, 220, 255, 200), width=2)
-        draw.text(((size[0] - tw) / 2, 245), txt, font=f_top, fill=(0, 225, 255))
-
-    # Subtle target scanner brackets around focal middle frame (non-intrusive)
-    if show_reticle:
-        rx1, ry1, rx2, ry2 = 210, 360, 870, 960
-        arm = 48
-        col = (0, 235, 160, 185)
-        w = 4
-        # Top-left
-        draw.line([(rx1, ry1), (rx1 + arm, ry1)], fill=col, width=w)
-        draw.line([(rx1, ry1), (rx1, ry1 + arm)], fill=col, width=w)
-        # Top-right
-        draw.line([(rx2 - arm, ry1), (rx2, ry1)], fill=col, width=w)
-        draw.line([(rx2, ry1), (rx2, ry1 + arm)], fill=col, width=w)
-        # Bottom-left
-        draw.line([(rx1, ry2 - arm), (rx1, ry2)], fill=col, width=w)
-        draw.line([(rx1, ry2), (rx1 + arm, ry2)], fill=col, width=w)
-        # Bottom-right
-        draw.line([(rx2 - arm, ry2), (rx2, ry2)], fill=col, width=w)
-        draw.line([(rx2, ry2 - arm), (rx2, ry2)], fill=col, width=w)
+        px1 = (size[0] - tw) / 2 - 26
+        px2 = (size[0] + tw) / 2 + 26
+        _draw_rounded_rect(draw, (px1, 168, px2, 218), 14, (10, 18, 28, 195))
+        draw.rounded_rectangle([px1, 168, px2, 218], radius=14, outline=(0, 220, 255, 200), width=2)
+        draw.text(((size[0] - tw) / 2, 177), txt, font=f_top, fill=(0, 225, 255))
 
     if badge_bottom:
-        f_bot = _load_caption_font(32)
+        f_bot = _load_caption_font(30)
         btxt = _strip_unsupported_chars(badge_bottom)
         bw = draw.textlength(btxt, font=f_bot)
-        bx1 = (size[0] - bw) / 2 - 30
-        bx2 = (size[0] + bw) / 2 + 30
-        _draw_rounded_rect(draw, (bx1, 900, bx2, 964), 18, (10, 18, 28, 215))
-        draw.rounded_rectangle([bx1, 900, bx2, 964], radius=18, outline=(0, 240, 140, 230), width=2)
-        _draw_text_with_shadow(draw, ((size[0] - bw) / 2, 913), btxt, f_bot, (255, 255, 255))
+        bx1 = (size[0] - bw) / 2 - 28
+        bx2 = (size[0] + bw) / 2 + 28
+        _draw_rounded_rect(draw, (bx1, 1020, bx2, 1078), 18, (10, 18, 28, 210))
+        draw.rounded_rectangle([bx1, 1020, bx2, 1078], radius=18, outline=(0, 240, 140, 230), width=2)
+        _draw_text_with_shadow(draw, ((size[0] - bw) / 2, 1031), btxt, f_bot, (255, 255, 255))
 
     return img
 
@@ -440,18 +420,20 @@ def _build_hud_overlays(script_data, scene_starts, scene_durations, total_durati
     hud_badge = str(script_data.get("hud_badge") or f"SIGNAL // {title[:30]}").strip()
 
     s0_dur = scene_durations[0] if scene_durations else min(4.0, total_duration * 0.25)
+    hook_end = min(2.0, s0_dur * 0.45)
     mid_start = scene_starts[1] if len(scene_starts) >= 2 else s0_dur
-    late_start = min(max(0.3, total_duration - 0.35), scene_starts[2] if len(scene_starts) >= 3 else mid_start)
+    late_start = min(max(hook_end + 0.3, total_duration - 0.35), scene_starts[2] if len(scene_starts) >= 3 else mid_start)
 
     clips = []
-    # Phase 1: Reticle scanner on opening hook + reveal
-    img1 = _render_hud_frame(hud_badge, badge_bottom=None, show_reticle=True)
-    clips.append(_rgba_to_cropped_clip(img1, max(0.3, late_start)).set_start(0.0))
+    # Never draw SIGNAL pill during Scene 1 hook_overlay (prevents colliding text)
+    if late_start > hook_end + 0.25:
+        img1 = _render_hud_frame(hud_badge, badge_bottom=None, show_reticle=False)
+        clips.append(_rgba_to_cropped_clip(img1, late_start - hook_end).set_start(hook_end))
 
-    # Phase 2: Actionable verdict + share/comment callout on Scene 3-4
     verdict = str(script_data.get("verdict_badge") or "Send to a bro who needs this!").strip()
-    img2 = _render_hud_frame(hud_badge, badge_bottom=verdict, show_reticle=False)
-    clips.append(_rgba_to_cropped_clip(img2, max(0.3, total_duration - late_start)).set_start(late_start))
+    if total_duration > late_start + 0.25:
+        img2 = _render_hud_frame(hud_badge, badge_bottom=verdict, show_reticle=False)
+        clips.append(_rgba_to_cropped_clip(img2, total_duration - late_start).set_start(late_start))
 
     return clips, []
 
@@ -475,50 +457,48 @@ def _meter_color(pct, mode="drop"):
 
 
 def _render_meter_card(title, pct, stage_label, mode="drop", footer_cta="", size=(1080, 1920)):
-    """Render an animated Attraction / Red-Flag Meter card in the safe upper zone."""
+    """Render a compact lower HUD Attraction / Red-Flag Meter bar so upper faces stay 100% visible."""
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    card_x1, card_y1 = 85, 275
-    card_x2, card_y2 = 995, 735
+    card_x1, card_y1 = 85, 920
+    card_x2, card_y2 = 995, 1130
     accent = _meter_color(pct, mode=mode)
 
-    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 30, (14, 18, 28, 232))
-    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=30, outline=accent + (210,), width=3)
+    _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 26, (14, 18, 28, 210))
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=26, outline=accent + (210,), width=3)
 
-    tag_font = _load_caption_font(26)
-    tag_txt = _strip_unsupported_chars(title).upper()[:34]
+    # Top row: tag left + big percentage right
+    tag_font = _load_caption_font(24)
+    tag_txt = _strip_unsupported_chars(title).upper()[:28]
     tw = draw.textlength(tag_txt, font=tag_font)
-    _draw_rounded_rect(draw, ((size[0] - tw) / 2 - 24, card_y1 + 22, (size[0] + tw) / 2 + 24, card_y1 + 66), 14, accent + (45,))
-    draw.text(((size[0] - tw) / 2, card_y1 + 30), tag_txt, font=tag_font, fill=accent)
+    _draw_rounded_rect(draw, (card_x1 + 28, card_y1 + 20, card_x1 + 60 + tw, card_y1 + 58), 12, accent + (45,))
+    draw.text((card_x1 + 44, card_y1 + 27), tag_txt, font=tag_font, fill=accent)
 
-    # Big numeric readout
-    pct_font = _load_caption_font(112)
+    pct_font = _load_caption_font(56)
     pct_txt = f"{int(pct)}%"
     pw = draw.textlength(pct_txt, font=pct_font)
-    _draw_text_with_shadow(draw, ((size[0] - pw) / 2, card_y1 + 88), pct_txt, pct_font, accent)
+    _draw_text_with_shadow(draw, (card_x2 - pw - 34, card_y1 + 12), pct_txt, pct_font, accent)
 
-    # Horizontal gauge bar
-    bx1, bx2 = card_x1 + 54, card_x2 - 54
-    by1, by2 = card_y1 + 240, card_y1 + 276
-    _draw_rounded_rect(draw, (bx1, by1, bx2, by2), 18, (34, 42, 58, 255))
+    # Gauge bar
+    bx1, bx2 = card_x1 + 30, card_x2 - 30
+    by1, by2 = card_y1 + 84, card_y1 + 114
+    _draw_rounded_rect(draw, (bx1, by1, bx2, by2), 15, (34, 42, 58, 255))
     fill_w = max(24, int((bx2 - bx1) * max(0.05, min(1.0, pct / 100.0))))
-    _draw_rounded_rect(draw, (bx1, by1, bx1 + fill_w, by2), 18, accent + (255,))
+    _draw_rounded_rect(draw, (bx1, by1, bx1 + fill_w, by2), 15, accent + (255,))
 
     # Stage label
-    lbl_font = _load_caption_font(36)
-    lbl_lines = _wrap_text(draw, stage_label, lbl_font, 810)[:2]
-    ly = card_y1 + 300
-    for ln in lbl_lines:
-        lw = draw.textlength(ln, font=lbl_font)
-        _draw_text_with_shadow(draw, ((size[0] - lw) / 2, ly), ln, lbl_font, (255, 255, 255))
-        ly += 44
+    lbl_font = _load_caption_font(32)
+    lbl_lines = _wrap_text(draw, stage_label, lbl_font, 850)[:1]
+    if lbl_lines:
+        lw = draw.textlength(lbl_lines[0], font=lbl_font)
+        _draw_text_with_shadow(draw, ((size[0] - lw) / 2, card_y1 + 128), lbl_lines[0], lbl_font, (255, 255, 255))
 
     if footer_cta:
-        f_font = _load_caption_font(28)
+        f_font = _load_caption_font(24)
         ftxt = _strip_unsupported_chars(footer_cta)
         fw = draw.textlength(ftxt, font=f_font)
-        draw.text(((size[0] - fw) / 2, card_y2 - 56), ftxt, font=f_font, fill=(180, 210, 235))
+        draw.text(((size[0] - fw) / 2, card_y2 - 36), ftxt, font=f_font, fill=(180, 210, 235))
 
     return img
 
@@ -569,8 +549,8 @@ def _render_cheat_sheet_card(items, size=(1080, 1920)):
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    card_x1, card_y1 = 90, 275
-    card_x2, card_y2 = 990, 745
+    card_x1, card_y1 = 90, 240
+    card_x2, card_y2 = 990, 705
     _draw_rounded_rect(draw, (card_x1, card_y1, card_x2, card_y2), 30, (12, 20, 30, 240))
     draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=30, outline=(0, 240, 140, 245), width=3)
 
@@ -623,6 +603,8 @@ def build_format_overlays(script_data, scene_starts, scene_durations, total_dura
         return [], []
 
     fmt = str(script_data.get("format_type") or "hud_decode").strip().lower()
+    if fmt == "classic_clean":
+        return [], []
     cheat_items = [str(x).strip() for x in (script_data.get("cheat_sheet") or []) if str(x).strip()]
     use_cheat = (
         len(cheat_items) >= 2

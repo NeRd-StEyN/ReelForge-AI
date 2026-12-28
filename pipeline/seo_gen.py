@@ -41,6 +41,7 @@ def _generate_ai_caption(topic, script_data):
     )
 
     format_guidance = {
+        "classic_clean": "This reel is a clean full-screen psychology decode focused on body language, eye contact, or attraction dynamics. Hook MUST deliver sharp curiosity directly tied to this topic.",
         "chat_simulator": "This reel shows a real WhatsApp/IG chat breakdown. Hook should mention texting/reply psychology directly tied to this topic.",
         "countdown_quiz": "This reel is an interactive 3-second A vs B psychology test. Engagement trigger MUST challenge viewers to comment their guess (A or B)!",
         "myth_vs_reality": "This reel contrasts what guys assume vs the brutal psychological truth. Engagement trigger MUST invite debate on which side is right.",
@@ -150,9 +151,9 @@ Generate Instagram hashtags for a Reel about: "{topic}"
 The content is in Hindi/Hinglish targeting young Indian men (18-30) interested in psychology, attraction, and relationships.
 
 Rules:
-- Return EXACTLY 8 laser-targeted hashtags — no more, no less. Instagram Reels reach favors 5-8 sharp niche tags over broad hashtag dumps.
-- Mix: 3 niche hashtags (10k-100k posts), 3 medium (100k-1M posts), 2 broad psychology/dating tags (1M-5M posts)
-- Include 1-2 Hindi hashtags only (e.g., #लड़कियां, #आकर्षण, #मनोविज्ञान, #रिश्ते)
+- Return EXACTLY 14 targeted hashtags — no more, no less (matching top-performing reels in this niche).
+- Mix: 5 niche hashtags (10k-100k posts), 5 medium (100k-1M posts), 4 broad psychology/dating tags (1M-5M posts)
+- Include 3 Hindi hashtags (e.g., #लड़कियां, #आकर्षण, #मनोविज्ञान, #रिश्ते)
 - ALL hashtags must be directly relevant to this specific topic — no generic lifestyle tags
 - DO NOT use: #Viral, #ExplorePage, #ForYou, #Trending, #FYP — useless for small accounts
 - DO NOT use: #Reels, #Instagram, #Love — too broad
@@ -183,14 +184,16 @@ Return ONLY the hashtags, nothing else.
     hashtags = [tag for tag in hashtags if tag.lower() not in _BLOCKED_HASHTAGS]
 
     # Ensure we have a reasonable number
-    if len(hashtags) < 4:
+    if len(hashtags) < 6:
         hashtags = [
             "#GirlPsychology", "#AttractionPsychology", "#BodyLanguageTips",
-            "#DatingAdviceIndia", "#RelationshipDecoding", "#HumanBehavior",
-            "#आकर्षण", "#मनोविज्ञान",
+            "#DatingAdviceIndia", "#IndianDatingAdvice", "#RelationshipDecoding",
+            "#HumanBehavior", "#ConfidenceTips", "#DatingTipsForMen",
+            "#MaleSelfImprovement", "#PsychologyFacts",
+            "#लड़कियां", "#आकर्षण", "#मनोविज्ञान",
         ]
 
-    return hashtags[:8]  # Cap at 8 sharp niche hashtags
+    return hashtags[:14]  # Restore 14 targeted hashtags matching top-performing reels
 
 
 def _generate_first_comment(topic, script_data):
@@ -366,8 +369,10 @@ def generate_seo_metadata(topic, script_data):
         print(f"AI hashtag generation failed, using fallback: {e}")
         hashtags = [
             "#GirlPsychology", "#AttractionPsychology", "#BodyLanguageTips",
-            "#DatingAdviceIndia", "#RelationshipDecoding", "#HumanBehavior",
-            "#आकर्षण", "#मनोविज्ञान",
+            "#DatingAdviceIndia", "#IndianDatingAdvice", "#RelationshipDecoding",
+            "#HumanBehavior", "#ConfidenceTips", "#DatingTipsForMen",
+            "#MaleSelfImprovement", "#PsychologyFacts",
+            "#लड़कियां", "#आकर्षण", "#मनोविज्ञान",
         ]
 
     # Generate first-comment seed for immediate social proof after posting
@@ -407,7 +412,7 @@ def generate_seo_metadata(topic, script_data):
     
     return {
         "title": title,
-        "format_type": script_data.get("format_type", "hud_decode"),
+        "format_type": script_data.get("format_type", "classic_clean"),
         "description": description,
         "tags": tags,
         "hashtags": hashtags,

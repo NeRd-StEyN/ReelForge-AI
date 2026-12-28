@@ -119,9 +119,12 @@ def _build_realistic_query(query, visual_mood="neutral", scene_index=0):
     if not has_anchor and not has_situation:
         base = f"{base} close up portrait"
 
-    # Add mood-specific modifiers for visual variety
-    mood_mods = _MOOD_MODIFIERS.get(visual_mood, _MOOD_MODIFIERS["neutral"])
-    selected_mod = random.choice(mood_mods)
+    # Mood-specific modifiers — avoid extra darkness on Scene 0 so faces stay clearly visible
+    if scene_index == 0 and visual_mood in {"mysterious", "dark", "dramatic"}:
+        selected_mod = random.choice(["direct gaze camera", "natural street look", "shallow depth of field", "cinematic close up portrait"])
+    else:
+        mood_mods = _MOOD_MODIFIERS.get(visual_mood, _MOOD_MODIFIERS["neutral"])
+        selected_mod = random.choice(mood_mods)
 
     # Color variety per scene
     color_variety = ["", "warm tones", "cool tones", "high contrast", "soft light"][scene_index % 5]
@@ -143,8 +146,8 @@ def _pick_diverse_pexels_item(items, used_ids):
     return choice
 
 def _try_fetch_pexels_video(search_query, output_path, headers):
-    """Internal helper: attempt to fetch a video for a single search query."""
-    for page in random.sample([1, 2, 3, 4, 5], 3):
+    """Internal helper: attempt to fetch a video for a single search query (most relevant pages first)."""
+    for page in (1, 2, 3):
         url = f"https://api.pexels.com/videos/search?query={search_query}&per_page=15&page={page}&orientation=portrait&size=large"
 
         response = requests.get(url, headers=headers, timeout=25)
@@ -206,8 +209,8 @@ def fetch_pexels_video(query, output_path, visual_mood="neutral", scene_index=0)
     return None
 
 def _try_fetch_pexels_image(search_query, output_path, headers):
-    """Internal helper: attempt to fetch an image for a single search query."""
-    for page in random.sample([1, 2, 3, 4, 5], 3):
+    """Internal helper: attempt to fetch an image for a single search query (most relevant pages first)."""
+    for page in (1, 2, 3):
         url = f"https://api.pexels.com/v1/search?query={search_query}&per_page=15&page={page}&orientation=portrait"
 
         response = requests.get(url, headers=headers, timeout=25)

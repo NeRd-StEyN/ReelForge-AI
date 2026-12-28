@@ -369,16 +369,17 @@ def _apply_cinematic_grade(clip):
             cx, cy = w / 2.0, h / 2.0
             Y, X = np.ogrid[:h, :w]
             dist = np.sqrt(((X - cx) / cx) ** 2 + ((Y - cy) / cy) ** 2)
-            vignette = np.clip(1.0 - dist * 0.30, 0.55, 1.0).astype(np.float32)
+            # Lighter vignette so human faces stay bright and clear
+            vignette = np.clip(1.0 - dist * 0.18, 0.72, 1.0).astype(np.float32)
             _vignette_cache[(h, w)] = vignette
 
         f = frame.astype(np.float32)
-        f = (f - 128.0) * 1.15 + 128.0
+        f = (f - 128.0) * 1.10 + 128.0
 
         luminance = f[..., 0] * 0.299 + f[..., 1] * 0.587 + f[..., 2] * 0.114
         shadow_mask = np.clip(1.0 - luminance / 128.0, 0.0, 1.0)
-        f[..., 0] += 12.0 * shadow_mask
-        f[..., 2] -= 10.0 * shadow_mask
+        f[..., 0] += 8.0 * shadow_mask
+        f[..., 2] -= 6.0 * shadow_mask
 
         highlight_mask = np.clip((luminance - 180.0) / 75.0, 0.0, 1.0)
         f[..., 2] += 8.0 * highlight_mask
@@ -489,12 +490,11 @@ def _create_like_bait_overlay(duration=2.0, size=(1080, 1920)):
 
 # ── Hook Overlay (Fixed Devanagari rendering) ───────────────────────
 
-def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
+def _create_hook_overlay(topic="", duration=2.2, size=(1080, 1920)):
     """Create a bold title-card hook overlay for the first few seconds.
     
     Shows the reel's actual topic/title so viewers instantly know what it's about.
-    This is the most critical fix: the first frame must communicate the VALUE
-    within 1 second, even without audio.
+    Matches the classic viral layout (bold white text in top pill + neon-green accent stripe).
     """
     img = Image.new('RGBA', size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -502,12 +502,12 @@ def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
     # Use the full topic/scene text as the hook card
     if topic and topic.strip():
         # Keep up to 10 words so it isn't an accidental massive paragraph, no truncation '...'
-        words = _strip_unsupported_chars(topic.strip()).split()
+        words = _strip_unsupported_chars(_shape_devanagari_if_needed(topic.strip())).split()
         hook_text = " ".join(words[:10])
     else:
-        hook_text = "\u092f\u0947 \u091c\u093e\u0928\u094b!"  # "ये जानो!" fallback
+        hook_text = _shape_devanagari_if_needed("\u092f\u0947 \u091c\u093e\u0928\u094b!")  # "ये जानो!" fallback
 
-    font_size = 80
+    font_size = 78
     font = _load_caption_font(font_size)
 
     # Word-wrap hook text to fit within frame
@@ -528,8 +528,8 @@ def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
 
     line_h = int(font_size * 1.25)
     total_h = len(lines) * line_h
-    # Position in upper area — prominent but not blocking subtitles
-    base_y = int(size[1] * 0.08)
+    # Position cleanly below top banner (y=76..135) while keeping eyes/face open
+    base_y = int(size[1] * 0.085)
 
     # Calculate pill bounds
     max_w = max(draw.textlength(l, font=font) for l in lines)
@@ -564,12 +564,8 @@ def _create_hook_overlay(topic="", duration=2.0, size=(1080, 1920)):
     return hook_clip
 
 
-def _create_follow_cta(duration=2.5, size=(1080, 1920)):
-    """Create a niche-specific 'Follow for more' CTA text overlay for the last seconds.
-
-    Positioned at y=52% so it sits cleanly between upper format cards (y<=960)
-    and bottom karaoke subtitles (y>=1180) with zero overlap.
-    """
+def _create_follow_cta(duration=2.5, size=(1080, 1920), y_ratio=0.48):
+    """Create a niche-specific 'Follow for more' CTA text overlay for the last seconds."""
     img = Image.new('RGBA', size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     font = _load_caption_font(50)
@@ -586,7 +582,7 @@ def _create_follow_cta(duration=2.5, size=(1080, 1920)):
 
     w = draw.textlength(cta_text, font=font)
     x = (size[0] - w) / 2
-    y = int(size[1] * 0.52)
+    y = int(size[1] * y_ratio)
 
     # Removed the rigid black pill background for the CTA. 
     # Let the text sit cleanly on the screen using stroke outlining instead.
@@ -845,10 +841,11 @@ def _scene_durations_from_timeline(scene_word_events, total_duration):
 # Tune via env var SUBTITLE_SYNC_OFFSET_MS (default = 80ms).
 _SUBTITLE_SYNC_OFFSET = 0.040
 
-def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=3):
+def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=1, font_size=100):
     """Create karaoke-style rolling subtitle clips with per-word highlighting.
 
-    Shows 3 words at a time: active word pops in cyan while context words stay white.
+    Classic 1-word mode shows giant cyan dopamine words matching the top 1k-11k reels;
+    multi-word mode shows rolling chunks with the active word highlighted.
     """
     clips = []
     if not events:
@@ -891,7 +888,7 @@ def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per
             full_chunk = " ".join(chunk_words)
             text_img = create_text_image(
                 full_chunk,
-                font_size=90,
+                font_size=font_size,
                 highlight_word_index=word_pos,
             )
             txt_clip = (
@@ -905,7 +902,7 @@ def _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per
     return clips
 
 
-def _build_dynamic_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=3):
+def _build_dynamic_subtitle_clips(events, scene_start, scene_duration, words_per_chunk=1):
     """Backward-compatible wrapper — uses karaoke style."""
     return _build_karaoke_subtitle_clips(events, scene_start, scene_duration, words_per_chunk)
 
@@ -1004,12 +1001,13 @@ def _create_series_banner(title, duration, size=(1080, 1920)):
         try:
             current_part = int(match.group(1))
             next_part = current_part + 1
-            banner_text = f"Follow for Part {next_part} 👇"
+            banner_text = f"Follow for Part {next_part}"
         except ValueError:
             banner_text = title[:40]
     else:
         banner_text = title[:45].strip()
 
+    banner_text = _strip_unsupported_chars(banner_text).strip()
     if not banner_text:
         return None
 
@@ -1056,9 +1054,11 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
     """Combines voiceovers and visuals into a final video with format cards, SFX, split B-roll, and karaoke subtitles."""
     clips = []
     script_data = script_data if isinstance(script_data, dict) else {"title": title, "scenes": scenes}
-    format_type = str(script_data.get("format_type") or "hud_decode").strip().lower()
-    use_rich_card = format_type in {"chat_simulator", "countdown_quiz", "myth_vs_reality", "meter_gauge"}
-    alt_visuals = list(alt_visuals) if alt_visuals else []
+    format_type = str(script_data.get("format_type") or "classic_clean").strip().lower()
+    is_classic = (format_type == "classic_clean")
+    # Top-occupying cards replace Scene 1 hook_overlay; bottom-bar/classic formats keep it!
+    top_card_occupies_hook = format_type in {"chat_simulator", "countdown_quiz", "myth_vs_reality"}
+    alt_visuals = [] if is_classic else (list(alt_visuals) if alt_visuals else [])
 
     # Detect content theme for music selection if not provided
     if content_theme == "default":
@@ -1088,18 +1088,21 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
             if alt_path and os.path.exists(alt_path) and alt_path != visuals[i]:
                 clip = _prepare_split_visual_clip(visuals[i], alt_path, duration)
             else:
-                use_freeze_bw = bool(
+                use_freeze_bw = (not is_classic) and bool(
                     scene.get("freeze_bw") or (i == 1 and format_type in {"myth_vs_reality", "meter_gauge"})
                 )
                 clip = _prepare_visual_clip(visuals[i], duration, scene_index=i, freeze_bw=use_freeze_bw)
 
+            sub_chunk = 1 if is_classic else 3
+            sub_font_size = 100 if is_classic else 90
             subtitle_layers = []
             if i < len(scene_word_events) and scene_word_events[i]:
                 subtitle_layers = _build_karaoke_subtitle_clips(
                     scene_word_events[i],
                     scene_starts[i],
                     duration,
-                    words_per_chunk=3,
+                    words_per_chunk=sub_chunk,
+                    font_size=sub_font_size,
                 )
             if not subtitle_layers:
                 words = str(scene.get('text', '')).replace("\n", " ").split()
@@ -1112,14 +1115,20 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
                             "start": scene_starts[i] + idx * dur_per_word,
                             "end": scene_starts[i] + (idx + 1) * dur_per_word
                         })
-                    subtitle_layers = _build_karaoke_subtitle_clips(fake_events, scene_starts[i], duration, words_per_chunk=3)
+                    subtitle_layers = _build_karaoke_subtitle_clips(
+                        fake_events,
+                        scene_starts[i],
+                        duration,
+                        words_per_chunk=sub_chunk,
+                        font_size=sub_font_size,
+                    )
                 else:
                     subtitle_layers = []
 
             extra_overlays = []
-            hook_duration = min(2.0, duration * 0.4)
-            # For rich card formats, the upper card already carries the visual hook cleanly
-            if i == 0 and not use_rich_card:
+            hook_duration = min(2.2 if is_classic else 2.0, duration * (0.45 if is_classic else 0.4))
+            # Classic format & open-face formats always show Scene 1 visual hook pill
+            if i == 0 and not top_card_occupies_hook:
                 hook_overlay = _create_hook_overlay(
                     topic=scene.get("on_screen_text", scene.get("text", "")),
                     duration=hook_duration,
@@ -1129,12 +1138,13 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
             # CTA overlay on last scene (last 2.5 seconds)
             if i == len(scenes) - 1:
                 cta_dur = min(2.5, duration * 0.5)
-                cta_overlay = _create_follow_cta(duration=cta_dur).set_start(max(0, duration - cta_dur))
+                cta_y_ratio = 0.48 if is_classic else 0.380
+                cta_overlay = _create_follow_cta(duration=cta_dur, y_ratio=cta_y_ratio).set_start(max(0, duration - cta_dur))
                 extra_overlays.append(cta_overlay)
 
             # Dynamic header banner for series/title — avoids colliding with Scene 1 hook_overlay
             if title:
-                if i == 0 and not use_rich_card:
+                if i == 0 and not top_card_occupies_hook:
                     rem_dur = duration - hook_duration
                     if rem_dur > 0.8:
                         series_banner = _create_series_banner(title, rem_dur)
@@ -1157,18 +1167,19 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
         final_video = concatenate_videoclips(clips, method="chain")
         total_dur = narration.duration
 
-        # Render multi-format visual layers across the continuous timeline
+        # Render format overlay layers only for non-classic formats (classic_clean keeps full-screen portraits!)
         format_layers = []
         sfx_cues = []
-        try:
-            from pipeline.format_engine import build_format_overlays
-            format_layers, sfx_cues = build_format_overlays(
-                script_data, scene_starts, durations, total_dur
-            )
-            if format_layers:
-                print(f"[FormatEngine] Added {len(format_layers)} overlay layer(s) for '{format_type}'.")
-        except Exception as fmt_err:
-            print(f"[FormatEngine] Warning skipping format overlays: {fmt_err}")
+        if not is_classic:
+            try:
+                from pipeline.format_engine import build_format_overlays
+                format_layers, sfx_cues = build_format_overlays(
+                    script_data, scene_starts, durations, total_dur
+                )
+                if format_layers:
+                    print(f"[FormatEngine] Added {len(format_layers)} overlay layer(s) for '{format_type}'.")
+            except Exception as fmt_err:
+                print(f"[FormatEngine] Warning skipping format overlays: {fmt_err}")
 
         # Add neon progress bar across full video duration (proven watch-time booster)
         overlay_stack = [final_video] + format_layers
@@ -1182,18 +1193,19 @@ def create_video(scenes, voiceovers, visuals, output_file, word_timeline=None, c
         if len(overlay_stack) > 1:
             final_video = CompositeVideoClip(overlay_stack)
 
-        # Mix background music + synthesized micro-SFX under the narration
+        # Mix background music under narration (skip synthetic SFX on classic_clean to preserve pure voice + ambient mix)
         mixed_audio = _mix_background_music(narration, total_dur, content_theme)
-        try:
-            from pipeline.sound_fx import build_sfx_clips
-            sfx_clips = build_sfx_clips(
-                scene_starts, durations, total_dur, format_type=format_type, sfx_cues=sfx_cues
-            )
-            if sfx_clips:
-                mixed_audio = CompositeAudioClip([mixed_audio] + sfx_clips)
-                print(f"[SFX] Mixed {len(sfx_clips)} sound design cue(s).")
-        except Exception as sfx_err:
-            print(f"[SFX] Warning skipping sound effects: {sfx_err}")
+        if not is_classic:
+            try:
+                from pipeline.sound_fx import build_sfx_clips
+                sfx_clips = build_sfx_clips(
+                    scene_starts, durations, total_dur, format_type=format_type, sfx_cues=sfx_cues
+                )
+                if sfx_clips:
+                    mixed_audio = CompositeAudioClip([mixed_audio] + sfx_clips)
+                    print(f"[SFX] Mixed {len(sfx_clips)} sound design cue(s).")
+            except Exception as sfx_err:
+                print(f"[SFX] Warning skipping sound effects: {sfx_err}")
 
         final_video = final_video.set_audio(mixed_audio)
         final_video = final_video.set_duration(total_dur)

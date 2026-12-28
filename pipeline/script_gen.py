@@ -1,6 +1,7 @@
 import os
 import json
 import random
+import re
 import time
 import requests
 from dotenv import load_dotenv
@@ -9,11 +10,11 @@ load_dotenv()
 
 # ── Model configuration ──────────────────────────────────
 # 1. Google Gemini via Google AI Studio (100% Free: 1500 req/day)
-_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest"]
 
 # 2. OpenRouter fallback models (100% Free models only)
-_OPENROUTER_PRIMARY_MODEL = (os.getenv("OPENROUTER_MODEL") or "").strip() or "google/gemini-2.0-flash-exp:free"
-_fallback_env = (os.getenv("OPENROUTER_FALLBACK_MODELS") or "").strip() or "meta-llama/llama-3.3-70b-instruct:free,mistralai/mistral-7b-instruct:free"
+_OPENROUTER_PRIMARY_MODEL = (os.getenv("OPENROUTER_MODEL") or "").strip() or "z-ai/glm-5.3:free"
+_fallback_env = (os.getenv("OPENROUTER_FALLBACK_MODELS") or "").strip() or "nvidia/nemotron-3.5-lightning:free"
 _OPENROUTER_FALLBACK_MODELS = [m.strip() for m in _fallback_env.split(",") if m.strip()]
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -219,13 +220,18 @@ def _llm_prompt(prompt, json_mode=False):
     # ── 1. Priority 1: Google Gemini (100% Free, Native Hindi & JSON) ──
     if gemini_key:
         for model in _GEMINI_MODELS:
-            try:
-                print(f"[LLM] Using Google Gemini ({model})...")
-                raw = _call_gemini_direct(prompt, model=model, json_mode=json_mode)
-                return _normalize_content(raw, json_mode=json_mode)
-            except Exception as exc:
-                print(f"[LLM] Gemini {model} error: {exc}. Trying fallback...")
-                time.sleep(1)
+            for attempt in range(3):
+                try:
+                    print(f"[LLM] Using Google Gemini ({model})...")
+                    raw = _call_gemini_direct(prompt, model=model, json_mode=json_mode)
+                    return _normalize_content(raw, json_mode=json_mode)
+                except Exception as exc:
+                    safe_err = re.sub(r"key=[^&\s\"']+", "key=***", str(exc))
+                    print(f"[LLM] Gemini {model} error (attempt {attempt + 1}/3): {safe_err}")
+                    # Skip retries on clear 404 model errors
+                    if "404 Client Error" in safe_err:
+                        break
+                    time.sleep(1.5 * (attempt + 1))
 
     # ── 2. Priority 2: OpenRouter ──
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -304,9 +310,11 @@ def _validate_script_payload(payload):
         if any("\u0900" <= ch <= "\u097F" for ch in stext):
             has_hindi = True
 
-    # Guardrail: Minimum 35 words across scenes (each word ~0.3s -> at least ~15-25s video)
-    if total_words < 35:
-        raise ValueError(f"Script payload rejected: script has only {total_words} words. Minimum required is 35 words to ensure a 20-30s reel.")
+    # Guardrail: Prevent tiny 5s stubs and runaway 150w essays while keeping proven 45-80w classic sweet spot
+    if total_words < 30:
+        raise ValueError(f"Script payload rejected: script has only {total_words} words. Minimum required is 30 words.")
+    if total_words > 95:
+        raise ValueError(f"Script payload rejected: script is too long ({total_words} words > 95 max). Condense to 45-68 total words.")
 
     # Guardrail: If Hindi language, verify Devanagari script is actually present
     if _get_content_language() in {"hindi", "hi", "hi-in"} and not has_hindi:
@@ -327,9 +335,9 @@ def _repair_script_json(raw_text, error_message):
 You must fix malformed JSON and return valid JSON only.
 
 Rules:
-- Keep the same schema with fields: title, scenes[].id, scenes[].text, scenes[].visual_keyword, scenes[].visual_mood
+- Preserve ALL schema fields including format_type, hook_framework, hud_badge, verdict_badge, cheat_sheet, quiz_options, split_compare, meter_data, chat_messages, and scenes[].id, scenes[].speaker, scenes[].text, scenes[].on_screen_text, scenes[].visual_keyword, scenes[].visual_mood.
 - CRITICAL: Provide realistic, full Hindi (Devanagari) script narration for each scene. NEVER output placeholder or dummy words like "Sample", "Sample text", or "Sample Title".
-- Each scene must have complete spoken sentences (at least 15-20 words per scene, 3-4 scenes total).
+- Each scene must have crisp, punchy spoken Hindi (9-13 words per scene, 4 scenes total, TOTAL 38-48 words across all 4 scenes).
 - Do not add markdown fences.
 - Escape quotes correctly.
 - Ensure valid commas and brackets.
@@ -382,12 +390,12 @@ _HOOK_FRAMEWORKS = [
     },
     {
         "name": "kabhii_nahi",
-        "instruction": "Open with a punchy 'kabhi nahi' statement in Devanagari Hindi. Example: 'ये 3 गलतियां लड़कियां कभी उस लड़के के साथ नहीं करतीं जिसे वो पसंद करती हैं!' Full sentence on the very first frame.",
+        "instruction": "Open immediately naming the exact behavior from the topic + 'कभी नहीं' tension in Devanagari Hindi. NEVER start with a generic meta line without stating what happens.",
         "weight": 1.5,
     },
     {
         "name": "unspoken_female_rule",
-        "instruction": "Expose an unspoken behavioral dynamic. Example pattern: 'लड़कियों का एक unspoken rule होता है जो वो कभी मुंह से नहीं बोलेंगी, बस उनके behavior में दिखेगा...'",
+        "instruction": "Name the exact behavior from the topic in the FIRST 4 words, then reveal the unspoken female rule behind it (NEVER open with vague filler like 'लड़कियों का एक unspoken rule होता है...').",
         "weight": 1.5,
     },
     {
@@ -412,51 +420,21 @@ def _pick_hook_framework(analytics_data=None, feedback_summary=""):
 
 
 def _pick_format_type(topic):
-    """Select one of the 5 rotating viral formats using adaptive performance weights."""
-    pool = ["chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode", "meter_gauge"]
-    try:
-        from pipeline.feedback_loop import load_recent_formats, get_format_weights
-        recent = load_recent_formats(limit=3)
-        perf_weights = get_format_weights(pool)
-    except Exception:
-        recent = []
-        perf_weights = {f: 1.0 for f in pool}
-
-    last_fmt = recent[-1] if recent else ""
-    t_lower = str(topic or "").lower()
-    digital_signals = (
-        "texting", "text ", "whatsapp", "seen zone", "unread", "dm ", "double text",
-        "double-text", "'k' reply", "voice note", "unsend", "left on read",
-    )
-    quiz_signals = ("test", "quiz", "or ", "vs ", "trap", "friendzone")
-    meter_signals = ("drop", "kill", "mistake", "ruin", "score", "red flag", "lose", "scarcity", "available")
-
-    if any(k in t_lower for k in digital_signals) and last_fmt != "chat_simulator":
-        chosen = "chat_simulator"
-    elif any(k in t_lower for k in meter_signals) and last_fmt != "meter_gauge":
-        chosen = "meter_gauge"
-    else:
-        candidates = [f for f in pool if f != last_fmt] or pool
-        weights = []
-        for f in candidates:
-            w = float(perf_weights.get(f, 1.0))
-            if f == "countdown_quiz" and any(k in t_lower for k in quiz_signals):
-                w *= 1.4
-            weights.append(w)
-        chosen = random.choices(candidates, weights=weights, k=1)[0]
-
-    print(f"[FormatEngine] Selected reel format: '{chosen}' (last: '{last_fmt or 'none'}')")
+    """Use the proven classic full-bleed format that produced the account's 1k–11k hits."""
+    chosen = "classic_clean"
+    print(f"[FormatEngine] Selected max-view reel format: '{chosen}'")
     return chosen
 
 
 def generate_script(topic, analytics_data=None, feedback_summary="", format_type=None):
-    """Generates a highly viral, punchy video script tailored to the chosen visual format."""
+    """Generates a punchy Hindi viral script tailored to the proven classic full-screen Reel format."""
     language = _get_content_language()
     language_rules = """
     Language rules:
     - Narration text MUST be in natural, conversational Hindi using STRICTLY Devanagari script (e.g. "लड़कियां" NOT "ladkiyan").
     - Keep pronunciation natural for Hindi TTS. Use conversational phrasing that flows smoothly when spoken.
-    - CRITICAL: The `title`, `on_screen_text`, and visual card fields (`chat_messages`, `quiz_options`, `split_compare`, `meter_data`, `cheat_sheet`, `hud_badge`, `verdict_badge`) MUST be in crisp English or Roman Hinglish (no emojis/Devanagari inside overlay card fields so typography renders cleanly).
+    - `on_screen_text` on Scene 1 MUST be a bold 5-8 word Devanagari Hindi OR punchy Hinglish hook matching the spoken first line (just like your top 11k viral reels).
+    - `title`: Catchy 3-6 word English or Hindi hook title cleanly stating the dilemma or micro-signal.
     """ if language in {"hindi", "hi", "hi-in"} else ""
 
     # Check if this is a continuation part and retrieve the previous script to ensure continuity
@@ -497,61 +475,6 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
     hook_framework = _pick_hook_framework(analytics_data=analytics_data, feedback_summary=feedback_summary)
     chosen_format = format_type or _pick_format_type(topic)
 
-    format_instructions_map = {
-        "chat_simulator": """
-    ── SELECTED VISUAL FORMAT: chat_simulator (WhatsApp / IG DM Screen Overlay) ──
-    The upper video shows a dark-mode chat window animating 3 bubbles across Scenes 1-3:
-    1. `chat_messages`: EXACTLY 3 objects:
-       - {"sender": "her", "label": "HER TEXT", "text": "<short realistic Hinglish/English text she sent, max 10 words>"}
-       - {"sender": "bad_you", "label": "NEEDY REPLY (AVOID)", "text": "<short weak/needy reply guys make, max 10 words>"}
-       - {"sender": "good_you", "label": "HIGH VALUE MOVE", "text": "<short confident high-value reply, max 10 words>"}
-    2. `verdict_badge`: Short 4-6 word comment challenge shown on card footer (e.g. "Comment: Old You or New You?").
-    Narration MUST naturally reference the texting scenario and compare the weak reply vs high-value move.
-    """,
-        "countdown_quiz": """
-    ── SELECTED VISUAL FORMAT: countdown_quiz (3-Second Interactive A vs B Test) ──
-    Scene 1 sets up the dilemma; Scene 2 runs a 3-2-1 visual timer between Option A and Option B; Scene 3 reveals the answer.
-    Include `quiz_options`:
-      - "a": "<short Option A interpretation, max 6 words>"
-      - "b": "<short Option B interpretation, max 6 words>"
-      - "answer": "A" or "B" (whichever matches Scene 3's reveal!)
-    Narration in Scene 1/2 MUST invite the viewer to pick A or B before the reveal in Scene 3!
-    """,
-        "myth_vs_reality": """
-    ── SELECTED VISUAL FORMAT: myth_vs_reality (What Guys Think vs Reality Split) ──
-    Top red card shows the naive assumption; bottom cyan card unlocks in Scene 2 with the real psychological truth.
-    Include `split_compare`:
-      - "myth": "<what most guys wrongly assume, max 9 words>"
-      - "reality": "<the sharp psychological reality, max 9 words>"
-    Narration in Scene 1 sets up the common myth; Scene 2/3 flips it dramatically!
-    """,
-        "hud_decode": """
-    ── SELECTED VISUAL FORMAT: hud_decode (Body-Language & Micro-Signal Scanner) ──
-    Top scanner pill + focal reticle + Scene 3 verdict pill + final 1.8s 3-rule checklist.
-    Include:
-      - `hud_badge`: "<3-4 word tag e.g. SIGNAL // EYE CONTACT>"
-      - `verdict_badge`: "<4-7 word share/debate trigger e.g. Send to a bro who misses this!>"
-      - `cheat_sheet`: EXACTLY 3 ultra-short actionable rules (3-5 words each) for the high-save finale!
-    """,
-        "meter_gauge": """
-    ── SELECTED VISUAL FORMAT: meter_gauge (Animated Attraction / Red-Flag Score Meter) ──
-    Upper card animates an attraction/interest score from start_pct -> mid -> end_pct across Scenes 1-3, ending with a 3-rule cheat sheet!
-    Include:
-      - `meter_data`: {"title": "ATTRACTION METER", "start_pct": 85, "end_pct": 18, "start_label": "<3-5 word start state>", "mid_label": "<3-5 word mistake/trigger>", "end_label": "<3-5 word outcome>", "mode": "drop"} (or mode="rise" with start_pct=20, end_pct=92)
-      - `verdict_badge`: "<4-7 word question e.g. Which mistake kills it fastest?>"
-      - `cheat_sheet`: EXACTLY 3 short high-value takeaways (3-5 words each).
-    """,
-    }
-    format_block = format_instructions_map.get(chosen_format, format_instructions_map["hud_decode"])
-
-    format_schema_extra = {
-        "chat_simulator": '"chat_messages": [{"sender": "her", "label": "HER TEXT", "text": "..."}, {"sender": "bad_you", "label": "NEEDY REPLY (AVOID)", "text": "..."}, {"sender": "good_you", "label": "HIGH VALUE MOVE", "text": "..."}],\n        "verdict_badge": "Comment: Old You or New You?",',
-        "countdown_quiz": '"quiz_options": {"a": "Option A short text", "b": "Option B short text", "answer": "A"},',
-        "myth_vs_reality": '"split_compare": {"myth": "What guys usually assume", "reality": "The real psychological truth"},\n        "cheat_sheet": ["1. Rule one", "2. Rule two", "3. Rule three"],',
-        "hud_decode": '"hud_badge": "SIGNAL // MICRO CUE",\n        "verdict_badge": "Send to a bro who needs this!",\n        "cheat_sheet": ["1. Rule one", "2. Rule two", "3. Rule three"],',
-        "meter_gauge": '"meter_data": {"title": "ATTRACTION METER", "start_pct": 85, "end_pct": 18, "start_label": "Initial Spark", "mid_label": "When You Over-Text", "end_label": "Attraction Lost", "mode": "drop"},\n        "verdict_badge": "Which mistake hurts most?",\n        "cheat_sheet": ["1. Keep mystery alive", "2. Match her effort", "3. Never chase"],',
-    }.get(chosen_format, "")
-
     prompt = f"""
     You are an expert viral content creator specializing in human behavior, relationship dynamics, and attraction psychology for Instagram Reels.
     Target Audience: Young men (18-30) in India looking for genuine, street-smart psychological clarity.
@@ -559,66 +482,59 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
 
     Topic: "{topic}"
     Hook Framework: {hook_framework['name']} - {hook_framework['instruction']}
-    {format_block}
     {instructions}
     {language_rules}
     {previous_script_context}
 
-    ── RETENTION & ENGAGEMENT BLUEPRINT (14–19 SECONDS TOTAL — BUILT FOR >100% REWATCH) ──
-    Total Script Length: 42 to 56 spoken Hindi words across EXACTLY 4 crisp, zero-fluff scenes.
-    Shorter, tighter reels beat long explanations for completion rate and replay loops!
+    ── CLASSIC HIGH-RETENTION BLUEPRINT (18–26 SECONDS TOTAL — NO OVERLAY CARDS) ──
+    Visual style: Clean full-screen eye-contact / expressive portrait footage with bold single-word cyan subtitles and a top Hindi/Hinglish hook banner.
+    Target Script Length: 45 to 68 spoken Hindi words TOTAL across EXACTLY 4 crisp scenes (MAX 80 words).
 
     Scene Breakdown:
-    - Scene 1 (THE HOOK — 3-4s, 9-12 words):
-      Voiceover MUST start INSTANTLY with a thumb-stopping curiosity gap or binary tension.
-      No intro, no fluff, no "Namaste".
-      Provide a punchy 3-5 word English/Hinglish `on_screen_text` hook.
+    - Scene 1 (THE HOOK — 4-5s, 10-15 words):
+      Start IMMEDIATELY naming the exact behavior from "{topic}" in the first 4 words.
+      No vague meta-openers ("unspoken rule hota hai", "ye baat dhyan rakho").
+      Set `on_screen_text` to a scroll-stopping 5-8 word Devanagari Hindi hook matching Scene 1 (e.g., "अगर वो बात करते वक्त नज़रें चुराए...").
 
-    - Scene 2 (TENSION / MICRO-CUE — 4-5s, 11-14 words):
-      Deepen the psychological tension or challenge the viewer to spot/guess the real cue.
+    - Scene 2 (PSYCHOLOGICAL SHIFT — 5-6s, 12-17 words):
+      Contrast what most guys assume vs what her behavior actually tests or signals.
 
-    - Scene 3 (THE BRUTAL REVEAL & SHIFT — 4-6s, 13-17 words):
-      Deliver the unexpected subconscious truth AND the exact high-value shift.
+    - Scene 3 (THE REAL REVEAL & MOVE — 5-7s, 13-18 words):
+      Deliver the unexpected subconscious truth AND the exact high-value reaction.
 
-    - Scene 4 (DEBATE COMMENT TRIGGER + SEAMLESS LOOP — 3-4s, 9-13 words):
-      End with a sharp 50/50 comment question or "Send this to a bro" trigger AND finish with 2-4 loop words connecting smoothly back to Scene 1 (e.g., "...और यही वजह है कि").
+    - Scene 4 (DEBATE COMMENT TRIGGER — 4-5s, 10-14 words):
+      End cleanly with a direct 50/50 comment question or "Is dost ko bhejo" prompt (no forced trailing words).
 
     RULES:
     1. Narration text (`text`) MUST be in fluent, natural Devanagari Hindi. Use conversational, punchy sentence rhythm.
-    2. DUAL-VOICE HOOK (optional): On Scene 1, if quoting what she says/thinks/texts (e.g., "मैं अभी थोड़ा बिज़ी हूँ..." or first-person female perspective), set `"speaker": "her"` on Scene 1 and `"speaker": "host"` on Scenes 2-4! Otherwise set `"speaker": "host"` on all scenes.
-    3. SPLIT-SCREEN POV (optional for `myth_vs_reality` or contrasting dynamics): On Scene 1, you may optionally include `"visual_keyword_alt"` (e.g. "man thinking alone dark room" paired with `"visual_keyword": "woman smiling at phone cafe"`) for a dual-POV split screen!
-    4. NEVER use generic AI cliches ("dekho dosto", "aaj hum baat karenge", "psychology kehti hai").
-    5. `title`: Catchy English hook title (3-6 words). Vary structure — do NOT just copy "Her X: Test or Y?" every time.
-    6. `visual_keyword`: Provide cinematic, SITUATIONAL B-roll search terms (e.g. "man checking phone in dark room", "couple awkward silence cafe", "woman looking away contemplative street"). Avoid abstract words like 'psychology' or 'brain'.
-    7. Output STRICT JSON ONLY. Do NOT include markdown code fences or conversational text.
+    2. NEVER use generic AI cliches ("dekho dosto", "aaj hum baat karenge", "psychology kehti hai").
+    3. `title`: Catchy 3-6 word hook title inspired by winners like "Her Eyes: Test or True Feelings?", "Pull Back: Chase or Forget?", "Her Cold Signal Test".
+    4. `visual_keyword`: Provide bright, clear CLOSE-UP / PORTRAIT situational B-roll search terms showing human eyes, faces, or body language (e.g. "woman eye contact close up cafe", "couple talking eye contact street", "thoughtful young man cafe portrait").
+    5. Output STRICT JSON ONLY. Do NOT include markdown code fences or conversational text.
 
     JSON SCHEMA:
     {{
         "title": "Catchy Viral Title",
         "hook_framework": "{hook_framework['name']}",
         "format_type": "{chosen_format}",
-        {format_schema_extra}
         "scenes": [
             {{
                 "id": 1,
-                "speaker": "host",
                 "text": "Scene 1 Hindi narration in Devanagari",
-                "on_screen_text": "3-5 word English hook",
-                "visual_keyword": "cinematic situational b-roll term",
-                "visual_mood": "mysterious",
+                "on_screen_text": "5-8 word Devanagari Hindi hook matching Scene 1",
+                "visual_keyword": "close up eye contact portrait situational b-roll",
+                "visual_mood": "confident",
                 "emotional_beat": "curious"
             }},
             {{
                 "id": 2,
-                "speaker": "host",
                 "text": "Scene 2 Hindi narration in Devanagari",
-                "visual_keyword": "cinematic b-roll term",
+                "visual_keyword": "cinematic human portrait b-roll",
                 "visual_mood": "dramatic",
                 "emotional_beat": "tense"
             }},
             {{
                 "id": 3,
-                "speaker": "host",
                 "text": "Scene 3 Hindi narration in Devanagari",
                 "visual_keyword": "cinematic b-roll term",
                 "visual_mood": "confident",
@@ -626,7 +542,6 @@ def generate_script(topic, analytics_data=None, feedback_summary="", format_type
             }},
             {{
                 "id": 4,
-                "speaker": "host",
                 "text": "Scene 4 Hindi narration in Devanagari with comment trigger",
                 "visual_keyword": "cinematic b-roll term",
                 "visual_mood": "warm",
@@ -669,7 +584,7 @@ def generate_script_payload(topic, analytics_data=None, feedback_summary="", max
                         feedback_summary=feedback_summary,
                     )["name"]
                 if "format_type" not in payload or payload.get("format_type") not in {
-                    "chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode", "meter_gauge"
+                    "classic_clean", "chat_simulator", "countdown_quiz", "myth_vs_reality", "hud_decode", "meter_gauge"
                 }:
                     payload["format_type"] = chosen_format
 
@@ -892,12 +807,12 @@ Seed Concept for inspiration: "{seed_angle}"
 
 Task:
 Formulate exactly ONE fresh, high-curiosity emotional dilemma, texting scenario, or behavioral reality for the next Instagram Reel that:
-1. Addresses a specific, relatable real-world situation young Indian men face in dating, Instagram DMs/stories, college, or social circles.
+1. Addresses a universal, instantly relatable attraction, eye-contact, pull-back, or mixed-signal situation everyone in India recognizes immediately (avoid hyper-specific gimmicks like coffee bills or hallway brushes).
 2. Creates immediate scroll-stopping curiosity ("Wait, why does that actually happen?").
 3. Is street-smart, psychologically grounded, and 100% Instagram-safe.
 4. Is genuinely DIFFERENT from every recent topic/title listed above.
 
-Return ONLY a single plain-text statement or question, max 14 words, no quotes, no numbering.
+Return ONLY a single plain-text statement or question, max 12 words, no quotes, no numbering.
 """
         content = _llm_prompt(prompt)
         lines = [l.strip() for l in content.splitlines() if l.strip()]

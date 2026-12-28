@@ -11,7 +11,7 @@ def _ticks_to_seconds(ticks):
 
 
 def _get_default_tts_rate():
-    return (os.getenv("TTS_RATE") or "+12%").strip()
+    return (os.getenv("TTS_RATE") or "+15%").strip()
 
 
 async def generate_voiceover(text, output_path, voice="hi-IN-MadhurNeural", rate=None):

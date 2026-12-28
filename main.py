@@ -161,8 +161,9 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
         else:
             visual_paths.append(visual_path)
 
-        # Optional split-screen dual-POV secondary visual (e.g. Scene 1 contrast)
-        alt_kw = str(scene.get("visual_keyword_alt") or "").strip()
+        # Optional split-screen dual-POV secondary visual (skipped for classic_clean full-screen Reels)
+        is_classic = str(script_json.get("format_type") or "classic_clean").strip().lower() == "classic_clean"
+        alt_kw = "" if is_classic else str(scene.get("visual_keyword_alt") or "").strip()
         alt_res = None
         if alt_kw:
             alt_path = f"assets/video/scene_{i+1}_alt.mp4"
@@ -174,7 +175,8 @@ def main(topic, feedback_summary="", tts_voice_override=None, insta_client=None,
             
     if use_single_narration:
         full_narration_path = "assets/audio/full_narration.mp3"
-        has_dual_speaker = any(
+        is_classic = str(script_json.get("format_type") or "classic_clean").strip().lower() == "classic_clean"
+        has_dual_speaker = (not is_classic) and any(
             str(s.get("speaker") or "").strip().lower() in {"her", "she", "female", "girl"}
             for s in scenes
         )
